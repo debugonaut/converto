@@ -1142,6 +1142,7 @@ class PdfEngine {
   static Future<List<File>> splitBySize({
     required File sourceFile,
     required int maxBytes,
+    bool allowOversizedPages = false,
     String? outputDirectory,
     void Function(double progress)? onProgress,
   }) async {
@@ -1197,9 +1198,13 @@ class PdfEngine {
         }
 
         if (best == 0) {
-          throw ArgumentError(
-            'Page ${start + 1} cannot fit in $maxBytes bytes. Increase --size.',
-          );
+          if (allowOversizedPages) {
+            best = 1;
+          } else {
+            throw ArgumentError(
+              'Page ${start + 1} cannot fit in $maxBytes bytes. Increase --size.',
+            );
+          }
         }
 
         final output = File(
