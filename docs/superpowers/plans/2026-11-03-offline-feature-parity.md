@@ -1,0 +1,80 @@
+# Offline Feature Parity Implementation Plan
+
+> **For agentic workers:** Use executing-plans inline, then one fresh whole-branch review. The user approved the milestone and roadmap; no further implementation-method approval is needed.
+
+**Goal:** Ship the approved first milestone as tested free offline Android and macOS previews.
+
+**Architecture:** Extend the existing PDF adapters and transactional GUI executor. Keep capability checks outside widgets, typed page-layout options outside the generic options map, and secondary credentials/images separate from document intake. Preserve existing tool behavior by default.
+
+**Tech Stack:** Flutter/Dart, existing pdf_manipulator 5.0.1 and pdf/image packages, native document bridges, optional installed desktop Tesseract.
+**Spec:** `docs/superpowers/specs/2026-11-03-offline-feature-parity-design.md`
+
+## Global constraints
+
+- Zero fees, accounts to run, runtime downloads, uploads or hosted services.
+- Sources are read only; outputs use private staging and complete-batch publication.
+- Passwords and credential paths remain run-local and never enter history/preferences.
+- Desktop OCR uses installed Tesseract; mobile OCR reports unavailable before Run.
+- Preserve native charcoal/amber design, phone layouts and explicit Run.
+- Keep changes local; no public push, merge, purchase or application replacement.
+
+## Review focus
+
+- Rotated and cropped pages: preview placement must match exported image/text positions.
+- PDFs with empty, unsupported or missing image/form appearances: no silent loss or fake successful extraction.
+- Output formats differ from input: HTML/TXT/original embedded-image extensions survive naming and mobile export.
+- Cancelled credential/logo pickers and wrong signing passwords: preserve earlier selection and publish no partial output.
+- Helper-disabled and mobile hosts: no desktop Process invocation, inaccurate capability state or runtime fetch.
+
+## Task 1: PDF adapters and advanced options
+
+Files: create `lib/models/pdf_layout_options.dart`, `lib/services/pdf/pdf_extended_tools.dart`, `test/unit/pdf_extended_tools_test.dart`; modify `lib/services/pdf/pdf_engine.dart`.
+
+Interfaces: `PdfExtendedTools.clean`, `flatten`, `extractImages`; validated `PdfLayoutOptions` for page expression, position, start number and image stamp dimensions. Extend PdfEngine watermark/pageNumbers with backward-compatible defaults, and PDF HTML conversion with explicit layout choice.
+
+- [ ] Write failing output-level tests: flatten real fields/stamps, selected sanitization, embedded images versus rendered pages, selected-page numbers, watermark/image bounds on rotated pages and invalid parameters.
+- [ ] Run focused tests and inspect expected missing-feature failures.
+- [ ] Implement adapters with handle disposal and atomically staged writes; enforce unsupported-appearance errors.
+- [ ] Run focused tests and the existing PDF/converter regressions; commit.
+
+## Task 2: App execution and capability policy
+
+Files: modify `lib/models/gui/tool_definition.dart`, `lib/services/gui/gui_executor.dart`, `lib/services/gui/workspace_validation.dart`; create `lib/services/gui/tool_capabilities.dart`, `test/unit/feature_parity_test.dart`.
+
+Interfaces: six ToolIds `compare`, `repair`, `clean`, `sign`, `ocr`, `flatten`; `ToolCapabilities.detect/check` returns a user-facing unavailable reason or null, usable by both UI and executor. Comparison yields one HTML report; OCR yields TXT or searchable PDF; image extraction preserves its true extension.
+
+- [ ] Write and run failing transactional tests for exactly-two comparison, report export, repair/clean, flatten, image extraction, size splitting, invalid signing inputs and mobile/helper-disabled capability decisions.
+- [ ] Integrate existing engines and Task 1 adapters inside private GUI staging with progress/cancellation and accurate output-name extensions.
+- [ ] Add validation for page scope, required credentials, flatten/clean selections and conditional numeric options.
+- [ ] Run unit suite and existing GUI acceptance checks; commit.
+
+## Task 3: Native app controls, secondary file selection and previews
+
+Files: modify workspace/catalog/icons, mobile document APIs and native bridges; create `lib/ui/widgets/extended_pdf_options.dart`, `lib/ui/widgets/pdf_stamp_preview.dart`, `lib/services/gui/secondary_file_picker.dart`, `test/widget/feature_parity_test.dart`; correct PRODUCT.md platform metadata.
+
+Interfaces: secondary picker accepts P12/PFX or JPG/PNG and returns a single run-local path; widget accepts options/field callbacks and capability status. Stamp preview shares the page-geometry transform with export. Existing result open/export supports HTML/TXT/images.
+
+- [ ] Write and run failing phone/desktop widget tests for tool discovery, compare count, OCR unavailability, conditional controls, secret clearing, secondary-picker cancellation and preview layout.
+- [ ] Implement six workflows, split mode, image extraction mode, HTML layout, page numbering and text/image watermark settings without enlarging generic conversion intake to keys/logos.
+- [ ] Read craft-floor immediately before UI changes, preserve visual authority, verify phone/large-text/desktop renders and fix observed issues.
+- [ ] Run widget suite and analyzer; commit.
+
+## Task 4: Acceptance, packaging and independent review
+
+Files: extend `tool/audit_gui.dart`, audit documentation and README; bump shared version coherently to 1.2.0+3; update packaging metadata only where required.
+
+- [ ] Add synthetic real-engine acceptance for each new operation, report content, controlled OCR, signing, cleanup, flatten and extraction. Unsupported OCR is an explicit capability result, not an OCR pass.
+- [ ] Run full Flutter tests, analyzer, expanded GUI acceptance, relevant platform bridge/packaging checks and offline iOS regression suite.
+- [ ] Build local Android split APKs and macOS release. Audit outputs and package into clearly versioned local handoff files. Preserve old friend-test APK until the new APK is verified.
+- [ ] Dispatch one fresh read-only whole-branch reviewer with the most capable available model. Fix material findings with regression tests and rerun affected suite/builds.
+- [ ] Record source/artifact hashes, passed checks and pending actual-device/Windows/Linux work. Keep branch local and hand off files; do not claim full roadmap or iOS parity.
+
+## Execution ledger
+
+Baseline `14ebdf2`; working branch `codex/offline-feature-parity`.
+Plan self-review: each approved milestone-one requirement maps to a task above.
+Task 1 layout/options are consumed by Tasks 2–3; Task 2 capability and output rules are consumed by Task 3; Task 4 checks the resulting shipped paths. No conflicting signatures found in pre-flight.
+
+Ruling: continue in the existing dedicated feature branch, inline. The user's explicit milestone approval authorizes the implementation; additional workflow-choice confirmation would be redundant. Upstream skill helper scripts are not installed, so keep task/test/commit evidence in this committed ledger instead of inventing local tool scripts.
+
+Progress: tasks 1–4 pending.

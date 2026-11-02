@@ -1,8 +1,7 @@
 # Free offline feature expansion
 
-Status: proposed for user review. The user authorized the comparison and feature
-work; this document makes the new implementation scope concrete. The required
-design approval has not yet been received.
+Status: approved by the user on 3 November 2026. Implement milestone one and
+retain the later roadmap as separate design/implementation cycles.
 
 ## Goal and constraints
 
