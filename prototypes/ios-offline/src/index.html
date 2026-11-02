@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src blob: data:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Converto Offline</title><style>/* STYLES */</style></head>
+<body><div class="shell">
+  <header><div class="brand"><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M8 3h11l6 6v20H8zM19 3v7h6M12 17h9M12 22h6"/></svg><span>Converto</span></div><span class="version">iOS prototype</span></header>
+  <div class="connection"><span class="dot"></span><span id="status" role="status">Opening local engine…</span></div>
+  <nav aria-label="PDF tools"><button data-tool="images" aria-pressed="true">Images to PDF</button><button data-tool="merge" aria-pressed="false">Merge PDFs</button><button data-tool="scan" aria-pressed="false">Scan PDF</button></nav>
+  <main><div class="intro"><h1 id="title">Images to PDF</h1><p id="description">Combine JPG and PNG images into one PDF, in the order below.</p></div>
+    <div class="workspace"><section class="editor" aria-label="Files and settings">
+      <div class="section-head"><h2>Files <span id="file-count">0</span></h2><button id="add" class="secondary">Add files</button></div>
+      <p id="empty" class="empty">Choose files stored on your iPhone.<br>Each image becomes one A4 page.</p><ol id="files"></ol>
+      <div class="file-footer"><span id="total-size">JPG · PNG</span><button id="clear" class="text-button" hidden>Clear files</button></div>
+      <fieldset id="scan-settings" hidden><legend>Scan appearance</legend>
+        <label>Color mode<select id="mode"><option value="grayscale">Grayscale</option><option value="color">Color</option><option value="bw">Black &amp; white</option></select></label>
+        <label>Contrast <output id="contrast-value">120%</output><input id="contrast" type="range" min="50" max="300" value="120" step="5"></label>
+        <label>Brightness <output id="brightness-value">0%</output><input id="brightness" type="range" min="-50" max="50" value="0" step="5"></label>
+        <label id="threshold-label" hidden>Black &amp; white threshold <output id="threshold-value">60%</output><input id="threshold" type="range" min="10" max="90" value="60" step="5"></label>
+      </fieldset>
+      <div class="output-settings"><label id="resolution-label">Resolution<select id="dpi"><option value="150">150 DPI · smaller file</option><option value="200" selected>200 DPI · balanced</option><option value="300">300 DPI · finer detail</option></select></label>
+      <label>Result name<input id="filename" type="text" value="Converto-images.pdf" maxlength="120" autocomplete="off" spellcheck="false"></label></div>
+      <div class="run-area"><button id="run" class="primary" disabled>Create PDF</button><button id="cancel" class="secondary" hidden>Cancel</button><progress id="progress" hidden max="1"></progress><span id="progress-text" role="status"></span></div>
+      <div id="error" role="alert" hidden></div>
+    </section>
+    <aside aria-label="Preview and result"><section id="preview-section"><div class="section-head"><h2>Preview</h2><label id="original-label" class="checkbox" hidden><input id="original" type="checkbox">Original</label></div>
+      <div class="preview-stage"><img id="preview" alt="Preview of the first selected page" hidden><p id="preview-empty">Add a file to preview its first page.</p></div><p id="preview-caption" class="caption">Preview uses a lower resolution. Every page is processed when you create the PDF.</p></section>
+      <section id="result-section" class="result" hidden><h2>PDF saved locally</h2><p id="result-name"></p><span id="result-info"></span><button id="export" class="secondary">Export to Files</button><p id="export-status" role="status"></p></section>
+      <section id="saved-section" class="result" hidden><h2>Saved PDFs</h2><ul id="saved"></ul></section>
+    </aside></div>
+    <details><summary>Offline setup &amp; diagnostics</summary><p>This prototype includes images to PDF, PDF merge and scanned PDF. Its code and engine are stored in Scriptable’s local Library. Conversions do not upload your files.</p><p id="launcher-warning" hidden>The running launcher could not be confirmed as a local file. Store Converto.js locally rather than in iCloud before testing offline use.</p><div id="shortcut" hidden><label>Home Screen launch link<input id="run-url" readonly spellcheck="false"></label><p>Make a Shortcut that opens this link, then add it to your Home Screen. This opens the full Scriptable app for conversion.</p></div><p>Keep Scriptable installed and use local input files. Phone verification: cold launch in airplane mode, import and export, then force-quit and reboot.</p><button id="diagnostics" class="secondary">Export diagnostics</button></details>
+  </main><footer>Converto · Local processing · Apache 2.0</footer>
+</div><script>/* APPLICATION */</script></body></html>

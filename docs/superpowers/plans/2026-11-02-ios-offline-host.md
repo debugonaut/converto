@@ -89,3 +89,26 @@ Create `tool/build.mjs`, `README.md`, `THIRD_PARTY_NOTICES.md` and
 
 Approved design: local Scriptable prototype. Native application code is outside
 the first milestone; the full tool set follows only after hosting is proven.
+
+Tasks 1–3 implemented. Task 4 packaging and automated validation pass; final
+review and phone handoff are in progress. The generated package is 24.48 MiB.
+Nine Node tests and one complete WebKit workflow pass. The latter runs from
+local files with HTTP(S) blocked and networking disabled, using the actual
+request queue and native API adapter with mocked file pickers.
+
+Ruling: the published WASM exposes the binary lane, not the older convenience
+API — pin the 5.0.1 wire protocol and provide synchronous byte-array callbacks.
+This removes OPFS/JSPI and browser storage from the engine's local-file path.
+
+Ruling: WebKit local-file workers cannot decode/read Blob-backed image data —
+decode on the page, transfer ImageBitmap, and encode PNG through in-memory
+compression streams. Heavy PDF/pixel processing stays in the cancellable worker.
+
+Ruling: Scriptable fileSize uses KB — convert preflight sizes and verify actual
+base64 byte lengths. Native mocks follow the documented KB contract.
+
+Ruling: verify the running module.filename with the host's iCloud resource
+check, instead of treating a same-named local copy as proof of launcher locality.
+
+Actual Scriptable presentation, file-provider behavior, module path, airplane
+mode cold launch and reboot remain device checks, not simulated successes.

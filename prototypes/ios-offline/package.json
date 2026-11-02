@@ -1,0 +1,14 @@
+{
+  "name": "converto-ios-offline-prototype",
+  "private": true,
+  "type": "module",
+  "version": "1.1.0-preview.1",
+  "scripts": {
+    "build": "node tool/build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright": "1.64.1"
+  }
+}
