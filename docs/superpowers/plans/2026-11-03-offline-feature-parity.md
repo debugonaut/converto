@@ -77,4 +77,6 @@ Task 1 layout/options are consumed by Tasks 2–3; Task 2 capability and output 
 
 Ruling: continue in the existing dedicated feature branch, inline. The user's explicit milestone approval authorizes the implementation; additional workflow-choice confirmation would be redundant. Upstream skill helper scripts are not installed, so keep task/test/commit evidence in this committed ledger instead of inventing local tool scripts.
 
-Progress: tasks 1–4 pending.
+Task 1: complete — new PDF adapters and layout model; focused PDF/converter suite 18/18 passed after the expected missing-API failures. Image stamps verified at all four rotations. The bundled text extractor omits its newly stamped font, so numbering is checked by the actual PDF text operator and rendered page differences instead of assuming extraction fidelity. Synthetic output was visually inspected.
+
+Progress: task 2 in progress; tasks 3–4 pending.
