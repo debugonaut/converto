@@ -1,0 +1,91 @@
+# Offline iOS Host Prototype Implementation Plan
+
+**Goal:** Deliver an importable, fee-free local Converto prototype for Scriptable
+that can prove offline PDF workflows on the user's iPhone 17 Pro / iOS 27.
+
+**Architecture:** A local Scriptable launcher stores a verified package in its
+Library directory and opens a local interface. A worker runs the existing PDF
+engine's pinned WebAssembly build using byte arrays, with no remote resources.
+Native file import/export is a small request/response bridge. This first build
+supports the approved image/PDF workflows rather than claiming full-app parity.
+
+**Tech stack:** JavaScript, HTML/CSS, Scriptable APIs, PDF Oxide WebAssembly from
+the existing `pdf_manipulator` 5.0.1 dependency, Node tests, headless WebKit.
+**Spec:** `docs/superpowers/specs/2026-11-02-ios-offline-free-design.md`
+**Execution:** Implement inline in this session; review the complete prototype
+with a fresh reviewer after verification. The user has approved the prototype;
+no public publishing, App Store purchase, native merge or phone setup is implied.
+
+## Constraints and review focus
+
+- No uploads, telemetry, runtime downloads, signing renewals or paid service.
+- App assets and results use local durable Library storage, not iCloud/cache.
+- Every engine file is pinned and verified against the existing package hashes.
+- Explicitly label this as a prototype and record actual host compatibility.
+- Malformed packages must not escape their directory or partly replace a build.
+- Malformed/cancelled imports must preserve originals and previous output.
+- Cancellation must terminate work; stale completions cannot replace results.
+- Large pages must fail with a useful memory-limit message before allocation.
+- Every produced PDF must reopen; page order, rotation and dimensions matter.
+
+## Task 1 — Portable engine and worker
+
+Create `prototypes/ios-offline/package.json`, a pinned dependency lock,
+`src/engine.js`, `src/worker.js` and `test/engine.test.mjs`.
+
+- [ ] Download the two existing upstream WASM assets; verify exact SHA-256.
+- [ ] Write meaningful failing tests for byte-based image-to-PDF, PDF merge,
+  page rendering and malformed input; run them before implementation.
+- [ ] Implement `createEngine(moduleBytes)` with `imagesToPdf(images)`,
+  `mergePdfs(pdfs)`, `inspectPdf(bytes)` and page rendering/scanned PDF methods.
+  Return owned byte arrays and release upstream document/builder handles.
+- [ ] Implement worker request IDs, progress, errors and hard cancellation.
+- [ ] Verify the actual pinned engine works without fetch, OPFS or JSPI.
+
+## Task 2 — Local installation and native document bridge
+
+Create `src/host.js`, `src/package.js`, `src/sha256.js` and
+`test/host.test.mjs`; use narrow fake Scriptable APIs for host contract tests.
+
+- [ ] Write failing tests for tampered package bytes, traversal paths,
+  interrupted installation, cancelled pickers and colliding output names.
+- [ ] Implement a launcher that pins package integrity, stages local files,
+  promotes a complete version and preserves prior results on failure.
+- [ ] Implement `pick`, `engine`, `save`, `export` and diagnostic requests;
+  guard app-owned paths and use explicit local storage APIs.
+- [ ] Keep the web view open while serving native requests; close cleanly.
+- [ ] Verify no essential launch path depends on iCloud-backed script storage;
+  document any setup needed on the phone rather than assuming it.
+
+## Task 3 — Usable local workflow
+
+Create `src/index.html`, `src/app.js`, `src/styles.css` and
+`test/workflow.test.mjs`.
+
+- [ ] Use the existing charcoal/amber identity, phone-friendly controls and
+  honest readiness/error states. Bundle the UI with no external asset URLs.
+- [ ] Implement images to one ordered PDF, PDF merge and Create scanned PDF.
+- [ ] Include contrast, brightness, color/grayscale/BW, preview, cancellation,
+  result retention and local Files export; disable incompatible selections.
+- [ ] Check real rendered output and page order, not only UI text.
+- [ ] Include a diagnostic export for runtime/engine status without input data.
+
+## Task 4 — Package, offline verification and handoff
+
+Create `tool/build.mjs`, `README.md`, `THIRD_PARTY_NOTICES.md` and
+`test/offline.test.mjs`. Keep dependencies and artifacts ignored locally.
+
+- [ ] Produce `build/ios-offline/Converto.js`, a versioned `.converto` package,
+  integrity metadata and installation/device-test instructions.
+- [ ] Run the UI from local files in headless WebKit with HTTP(S) blocked.
+  Convert fixtures, scan existing PDFs, export and reopen generated results.
+- [ ] Inspect screenshots at phone and larger sizes; fix actual layout issues.
+- [ ] Run relevant Node and browser tests once after final changes.
+- [ ] Obtain a fresh whole-prototype review and fix material findings.
+- [ ] Record which checks passed locally and which require the actual phone:
+  airplane-mode cold launch, native pickers/export, force quit and reboot.
+
+## Progress
+
+Approved design: local Scriptable prototype. Native application code is outside
+the first milestone; the full tool set follows only after hosting is proven.
