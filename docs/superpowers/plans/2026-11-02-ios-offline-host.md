@@ -33,28 +33,28 @@ no public publishing, App Store purchase, native merge or phone setup is implied
 Create `prototypes/ios-offline/package.json`, a pinned dependency lock,
 `src/engine.js`, `src/worker.js` and `test/engine.test.mjs`.
 
-- [ ] Download the two existing upstream WASM assets; verify exact SHA-256.
-- [ ] Write meaningful failing tests for byte-based image-to-PDF, PDF merge,
+- [x] Download the two existing upstream WASM assets; verify exact SHA-256.
+- [x] Write meaningful failing tests for byte-based image-to-PDF, PDF merge,
   page rendering and malformed input; run them before implementation.
-- [ ] Implement `createEngine(moduleBytes)` with `imagesToPdf(images)`,
+- [x] Implement `createEngine(moduleBytes)` with `imagesToPdf(images)`,
   `mergePdfs(pdfs)`, `inspectPdf(bytes)` and page rendering/scanned PDF methods.
   Return owned byte arrays and release upstream document/builder handles.
-- [ ] Implement worker request IDs, progress, errors and hard cancellation.
-- [ ] Verify the actual pinned engine works without fetch, OPFS or JSPI.
+- [x] Implement worker request IDs, progress, errors and hard cancellation.
+- [x] Verify the actual pinned engine works without fetch, OPFS or JSPI.
 
 ## Task 2 — Local installation and native document bridge
 
 Create `src/host.js`, `src/package.js`, `src/sha256.js` and
 `test/host.test.mjs`; use narrow fake Scriptable APIs for host contract tests.
 
-- [ ] Write failing tests for tampered package bytes, traversal paths,
+- [x] Write failing tests for tampered package bytes, traversal paths,
   interrupted installation, cancelled pickers and colliding output names.
-- [ ] Implement a launcher that pins package integrity, stages local files,
+- [x] Implement a launcher that pins package integrity, stages local files,
   promotes a complete version and preserves prior results on failure.
-- [ ] Implement `pick`, `engine`, `save`, `export` and diagnostic requests;
+- [x] Implement `pick`, `engine`, `save`, `export` and diagnostic requests;
   guard app-owned paths and use explicit local storage APIs.
-- [ ] Keep the web view open while serving native requests; close cleanly.
-- [ ] Verify no essential launch path depends on iCloud-backed script storage;
+- [x] Keep the web view open while serving native requests; close cleanly.
+- [x] Verify no essential launch path depends on iCloud-backed script storage;
   document any setup needed on the phone rather than assuming it.
 
 ## Task 3 — Usable local workflow
@@ -62,27 +62,27 @@ Create `src/host.js`, `src/package.js`, `src/sha256.js` and
 Create `src/index.html`, `src/app.js`, `src/styles.css` and
 `test/workflow.test.mjs`.
 
-- [ ] Use the existing charcoal/amber identity, phone-friendly controls and
+- [x] Use the existing charcoal/amber identity, phone-friendly controls and
   honest readiness/error states. Bundle the UI with no external asset URLs.
-- [ ] Implement images to one ordered PDF, PDF merge and Create scanned PDF.
-- [ ] Include contrast, brightness, color/grayscale/BW, preview, cancellation,
+- [x] Implement images to one ordered PDF, PDF merge and Create scanned PDF.
+- [x] Include contrast, brightness, color/grayscale/BW, preview, cancellation,
   result retention and local Files export; disable incompatible selections.
-- [ ] Check real rendered output and page order, not only UI text.
-- [ ] Include a diagnostic export for runtime/engine status without input data.
+- [x] Check real rendered output and page order, not only UI text.
+- [x] Include a diagnostic export for runtime/engine status without input data.
 
 ## Task 4 — Package, offline verification and handoff
 
 Create `tool/build.mjs`, `README.md`, `THIRD_PARTY_NOTICES.md` and
 `test/offline.test.mjs`. Keep dependencies and artifacts ignored locally.
 
-- [ ] Produce `build/ios-offline/Converto.js`, a versioned `.converto` package,
+- [x] Produce `build/ios-offline/Converto.js`, a versioned `.converto` package,
   integrity metadata and installation/device-test instructions.
-- [ ] Run the UI from local files in headless WebKit with HTTP(S) blocked.
+- [x] Run the UI from local files in headless WebKit with HTTP(S) blocked.
   Convert fixtures, scan existing PDFs, export and reopen generated results.
-- [ ] Inspect screenshots at phone and larger sizes; fix actual layout issues.
-- [ ] Run relevant Node and browser tests once after final changes.
-- [ ] Obtain a fresh whole-prototype review and fix material findings.
-- [ ] Record which checks passed locally and which require the actual phone:
+- [x] Inspect screenshots at phone and larger sizes; fix actual layout issues.
+- [x] Run relevant Node and browser tests once after final changes.
+- [x] Obtain a fresh whole-prototype review and fix material findings.
+- [x] Record which checks passed locally and which require the actual phone:
   airplane-mode cold launch, native pickers/export, force quit and reboot.
 
 ## Progress
@@ -90,9 +90,11 @@ Create `tool/build.mjs`, `README.md`, `THIRD_PARTY_NOTICES.md` and
 Approved design: local Scriptable prototype. Native application code is outside
 the first milestone; the full tool set follows only after hosting is proven.
 
-Tasks 1–3 implemented. Task 4 packaging and automated validation pass; final
-review and phone handoff are in progress. The generated package is 24.48 MiB.
-Nine Node tests and one complete WebKit workflow pass. The latter runs from
+Tasks 1–4 are complete locally. The fresh whole-prototype review has no
+outstanding Critical or Important findings after the recovery fix. The
+generated package is about 24.5 MiB; installation and testing on the actual
+phone are the next milestone.
+Ten Node tests and one complete WebKit workflow pass. The latter runs from
 local files with HTTP(S) blocked and networking disabled, using the actual
 request queue and native API adapter with mocked file pickers.
 
@@ -109,6 +111,16 @@ base64 byte lengths. Native mocks follow the documented KB contract.
 
 Ruling: verify the running module.filename with the host's iCloud resource
 check, instead of treating a same-named local copy as proof of launcher locality.
+
+Review fix: a process can stop between the two installation pointer moves.
+Fresh launches now recover only metadata for the launcher's pinned build,
+verify all installed assets, and preserve the recovery record while repairing
+the current pointer. A regression reconstructs that state without running the
+installer's error handler and rejects corrupt recovery metadata and assets.
+
+An additional asymmetric content probe confirms PDF orientation and dimensions
+at 0°, 90°, 180° and 270°. The 96 MiB input ceiling is a guard, not a confirmed
+phone capacity; native base64 transfer and practical memory limits need testing.
 
 Actual Scriptable presentation, file-provider behavior, module path, airplane
 mode cold launch and reboot remain device checks, not simulated successes.

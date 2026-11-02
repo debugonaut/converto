@@ -4,9 +4,9 @@ function memberName(name) {
   if(typeof name!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name)||name.includes('..'))throw Error('Unsafe package member path');
   return name;
 }
-export function loadInstalled(fm, root, pin) {
-  const current=JSON.parse(fm.readString(fm.joinPath(root,'current.json'))||'null');
-  if(!current||current.packageHash!==pin.packageHash||!new RegExp(`^v-${pin.packageHash}-[0-9]+$`).test(current.directory))throw Error('Install this Converto package first');
+function readInstalled(fm,root,pin,path) {
+  const current=JSON.parse(fm.readString(path)||'null');
+  if(!current||current.schema!==1||current.version!==pin.version||current.packageHash!==pin.packageHash||!new RegExp(`^v-${pin.packageHash}-[0-9]+$`).test(current.directory))throw Error('Install this Converto package first');
   const folder=fm.joinPath(root,current.directory);
   for(const expected of pin.members){
     const file=fm.joinPath(folder,memberName(expected.path));
@@ -15,6 +15,24 @@ export function loadInstalled(fm, root, pin) {
     if(bytes.length!==expected.bytes||sha256(bytes)!==expected.sha256)throw Error('Local package integrity check failed. Reinstall the package.');
   }
   return { ...current,folder };
+}
+export function loadInstalled(fm, root, pin) {
+  const current=fm.joinPath(root,'current.json');let original;
+  try{return readInstalled(fm,root,pin,current);}catch(error){original=error;}
+  // A killed process cannot run the installer's catch/finally. Both pointer
+  // records survive the current -> backup / next -> current crash window.
+  // Recover only this launcher's pinned build, verifying every asset again.
+  let candidates=[];
+  try{candidates=fm.listContents(root).filter(name=>/^(next|old)-[0-9]+\.json$/.test(name))
+    .sort((a,b)=>Number(b.match(/[0-9]+/)[0])-Number(a.match(/[0-9]+/)[0]));}catch{}
+  for(const name of candidates){
+    let installed;try{installed=readInstalled(fm,root,pin,fm.joinPath(root,name));}catch{continue;}
+    const {schema,version,packageHash,directory}=installed;
+    // Keep the recovery record even if writing the repaired pointer fails.
+    try{fm.writeString(current,JSON.stringify({schema,version,packageHash,directory}));}catch{}
+    return installed;
+  }
+  throw original;
 }
 export function installPackage(fm, Data, root, raw, pin) {
   if(typeof raw!=='string'||raw.length>40*1024*1024||sha256(utf8(raw))!==pin.packageHash)throw Error('Package integrity check failed. Choose the matching Converto package.');

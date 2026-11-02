@@ -13,6 +13,7 @@ function filesystem() {
   const files = new Map(), dirs = new Set();
   return { files, dirs, failPromote:false,
     joinPath:(a,b)=>`${a}/${b}`, fileExists:p=>files.has(p)||dirs.has(p), isDirectory:p=>dirs.has(p),
+    listContents:p=>[...new Set([...files.keys(),...dirs].filter(k=>k.startsWith(p+'/')).map(k=>k.slice(p.length+1).split('/')[0]))],
     createDirectory:p=>dirs.add(p), writeString:(p,s)=>files.set(p,s), readString:p=>files.get(p),
     write:(p,d)=>files.set(p,Buffer.from(d.toBase64String(),'base64')),
     read:p=>({toBase64String:()=>Buffer.from(files.get(p)).toString('base64')}),
@@ -55,6 +56,27 @@ test('interrupted promotion preserves the earlier installation and results',()=>
   assert.throws(()=>installPackage(fm,Data,'/local',next.raw,next.pin),/disk failure/);
   assert.equal(loadInstalled(fm,'/local',old.pin).folder,installed.folder);
   assert.equal(fm.files.get('/local/Results/keep.pdf').toString(),'original result');
+});
+test('a fresh launch recovers verified metadata after process death between pointer moves',()=>{
+  const fm=filesystem(),old=fixture('old app'),next=fixture('new app');
+  const earlier=installPackage(fm,Data,'/local',old.raw,old.pin);
+  const previous=fm.readString('/local/current.json');
+  const installed=installPackage(fm,Data,'/local',next.raw,next.pin);
+  // Reconstruct the on-disk state after current -> backup, before next -> current.
+  // No installer catch/finally runs when the host process is killed.
+  fm.move('/local/current.json','/local/next-20.json');
+  fm.writeString('/local/old-10.json',previous);
+  fm.writeString('/local/next-99.json',JSON.stringify({packageHash:next.pin.packageHash,directory:'../../escape'}));
+  fm.files.set('/local/Results/keep.pdf',Buffer.from('original result'));
+  assert.equal(loadInstalled(fm,'/local',next.pin).folder,installed.folder);
+  assert.equal(JSON.parse(fm.readString('/local/current.json')).directory,installed.directory);
+  assert.equal(fm.files.get('/local/Results/keep.pdf').toString(),'original result');
+  // A prior pinned launcher may also recover its intact backup, never a new version.
+  fm.remove('/local/current.json');
+  assert.equal(loadInstalled(fm,'/local',old.pin).folder,earlier.folder);
+  fm.remove('/local/current.json');
+  fm.files.set(`${installed.folder}/index.html`,Buffer.from('changed'));
+  assert.throws(()=>loadInstalled(fm,'/local',next.pin),/install|integrity/i);
 });
 test('native chunks, collision names, cancellation and saved-file recovery preserve local results',async()=>{
   const native=await mockNativeHost(),bytes=Buffer.from('%PDF-1.7\nfixture');

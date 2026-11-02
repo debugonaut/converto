@@ -72,8 +72,10 @@ has no personal-development signature that expires after seven days.
 ## Prototype limits
 
 The first build supports JPG, PNG and unprotected PDF inputs, not every native
-tool/format. It holds up to 96 MiB of input per job and limits rendered pages to
-16 million pixels to avoid allocating unbounded memory on a phone. Oversized
+tool/format. It rejects input selections above 96 MiB per job and limits rendered
+pages to 16 million pixels. Practical input limits still need phone testing;
+large selections cross the native bridge in one response and may need a lower
+ceiling on the device. Oversized
 pages ask for a lower resolution. Results stay in the local Saved PDFs list
 (the most recent twenty are shown) until removed through the host's storage.
 The prototype does not automatically delete results or originals. Keep exported
@@ -97,7 +99,8 @@ access is separate from conversion runtime. Node 26 is used for the tests.
 
 The test run covers real JPGs, page order, four-page scans, rotation and page
 sizes, actual output pixels, malformed input, hard worker cancellation,
-cancelled export, fresh app state, package tampering and interrupted install.
+cancelled export, fresh app state, package tampering and interrupted install,
+including a fresh launch after process death between installation pointer moves.
 Phone/wide render captures and the current artifact manifest are in the build
 directory. Native Flutter sources are unchanged by this prototype.
 

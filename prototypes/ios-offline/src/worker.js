@@ -49,7 +49,7 @@ async function run(message) {
   const {id,operation,files=[],settings={}}=message;
   if(!engine)throw Error('The local PDF engine is not ready.');
   if(!files.length)throw Error('Choose files first.');
-  if(files.reduce((sum,file)=>sum+file.bytes.length,0)>96*1024*1024)throw Error('The mobile prototype can hold 96 MB of input at a time. Choose fewer or smaller files.');
+  if(files.reduce((sum,file)=>sum+file.bytes.length,0)>96*1024*1024)throw Error('Choose fewer or smaller files: selected input exceeds the 96 MB limit.');
   const progress=(done,total)=>self.postMessage({id,type:'progress',done,total});
   if(operation==='preview') {
     const file=files[0];

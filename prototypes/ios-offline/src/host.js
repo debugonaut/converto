@@ -39,10 +39,10 @@ export function createNativeApi(env,root,installed,pin,launcherLocal) {
           if(fm.isDirectory(path))throw Error('Choose regular JPG, PNG or PDF files.');
           const name=path.split('/').pop();if(!/\.(jpe?g|png|pdf)$/i.test(name))throw Error('This prototype supports JPG, PNG and PDF files.');
           const size=fileBytes(fm,path);total+=size;
-          if(total>96*1024*1024)throw Error('Choose fewer files: the prototype can hold 96 MB of input.');
+          if(total>96*1024*1024)throw Error('Choose fewer or smaller files: selected input exceeds the 96 MB limit.');
           const data=fm.read(path);if(!data)throw Error('Download this file to On My iPhone before using it offline.');
           const base64=data.toBase64String();actualTotal+=base64.length/4*3-(base64.endsWith('==')?2:base64.endsWith('=')?1:0);
-          if(actualTotal>96*1024*1024)throw Error('Choose fewer files: the prototype can hold 96 MB of input.');
+          if(actualTotal>96*1024*1024)throw Error('Choose fewer or smaller files: selected input exceeds the 96 MB limit.');
           files.push({name,base64});
         }
         return {files};

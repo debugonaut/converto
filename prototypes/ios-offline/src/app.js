@@ -105,7 +105,7 @@ $('add').onclick=async()=>{
   if(picking||busy)return;picking=true;controls();error('');try{
     const picked=await host('pick');if(picked.cancelled)return;
     const added=picked.files.map(file=>({name:file.name,bytes:fromBase64(file.base64)}));
-    if(files.concat(added).reduce((sum,file)=>sum+file.bytes.length,0)>96*1024*1024)throw Error('Choose fewer files: this prototype holds 96 MB of input at a time.');
+    if(files.concat(added).reduce((sum,file)=>sum+file.bytes.length,0)>96*1024*1024)throw Error('Choose fewer or smaller files: selected input exceeds the 96 MB limit.');
     files.push(...added);renderFiles();schedulePreview();
   }catch(e){error(e.message);}finally{picking=false;controls();}
 };
