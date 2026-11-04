@@ -83,8 +83,29 @@ Task 2: complete — all native unit tests 155/155 passed. Nine new executor/cap
 
 Task 3: complete. Added the native controls, temporary credential cleanup and a real rendered watermark preview. The regression suite covers enlarged text, invalid and inactive page ranges, cancelled selection, clearing secrets and page navigation. Offscreen phone and desktop renders passed.
 
-Task 4: version 1.2.0+3 is set across the Flutter app, CLI and Node launcher. The expanded app executor audit passed 41 checks, including actual Tesseract OCR and a synthetic certificate. The Android build and package audit passed before the final preview and cleanup fixes, so a fresh build is required after review. The macOS build stopped at the Xcode prerequisite. The existing native CI workflow covers macOS, Windows and Linux. The Scriptable suite passed all 11 checks again. Physical iPhone validation remains pending.
+Task 4: version 1.2.0+3 is set across the Flutter app, CLI and Node launcher.
+The independent review found residual associated files and page actions after
+cleanup, dropped annotation appearances and widgets during flattening, and
+placement outside rotated crop boxes. Cleanup now checks the rewritten object
+headers before publishing. Flattening checks annotation appearances and refuses
+annotation-only flattening when a PDF has editable widgets. Stamps use the
+displayed crop box. The added fixtures cover all four rotations and verify that
+unsafe inputs produce no output.
 
-Ruling: preserve supported PDF Info fields explicitly when cleaning leaves metadata selected to keep. The bundled engine rewrites the Info dictionary, so uncommon fields may be rewritten. The real-file audit verifies title retention and selected attachment and JavaScript removal.
+Flutter analysis is clean. The Flutter suite passed 194 tests with one
+platform-specific skip. All 45 real-engine executor checks passed, including
+Tesseract OCR and signing with a synthetic certificate. Independent pypdf checks
+confirmed the clean and flatten outputs. The Node launcher and Python packaging
+suites passed 1 and 26 tests respectively.
 
-Progress: source and test coverage ready for independent review. Final Android packaging and native runner approval pending.
+The three audited Android APKs are in `build/releases/1.2.0/android/`. Package
+hashes, ABI, version codes and signature checks are in
+`build/releases/1.2.0/android-verification.json`. The ARM64 APK kept the prior
+test signer and upgraded 1.1.0 on an Android 36 emulator. It cold-launched in
+airplane mode. The 1.1.0 APKs are still available.
+
+The local macOS build requires full Xcode. The existing CI workflow covers
+macOS, Windows and Linux. Native packages are pending publication approval for
+the source preview. The Scriptable suite passed 11 checks with networking
+disabled. The package is available in `build/ios-offline/`, pending Files
+import/export and offline cold launch after reboot on the physical iPhone.

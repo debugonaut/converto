@@ -12,6 +12,65 @@ import 'package:converto/services/pdf/pdf_engine.dart';
 import 'package:converto/services/pdf/pdf_extended_tools.dart';
 
 void main() {
+  test(
+    'page numbers remain visible in the selected corner of rotated cropped pages',
+    () async {
+      final scratch = Directory.systemTemp.createTempSync(
+        'converto-cropped-numbers-',
+      );
+      addTearDown(() async {
+        await PdfEngine.dispose();
+        scratch.deleteSync(recursive: true);
+      });
+      final document = pw.Document()
+        ..addPage(
+          pw.Page(
+            pageFormat: const PdfPageFormat(300, 400),
+            build: (_) => pw.SizedBox(),
+          ),
+        );
+      final blank = File('${scratch.path}/blank.pdf')
+        ..writeAsBytesSync(await document.save());
+      final cropped = await PdfEngine.crop(
+        sourceFile: blank,
+        left: 60,
+        right: 60,
+        top: 90,
+        bottom: 70,
+        outputPath: '${scratch.path}/cropped.pdf',
+      );
+      for (final rotation in [0, 90, 180, 270]) {
+        final source = await PdfEngine.rotate(
+          sourceFile: cropped,
+          degrees: rotation,
+          outputPath: '${scratch.path}/rot-$rotation.pdf',
+        );
+        final numbered = await PdfEngine.pageNumbers(
+          sourceFile: source,
+          outputPath: '${scratch.path}/num-$rotation.pdf',
+          layout: const PdfLayoutOptions(position: 'topLeft'),
+        );
+        final page = await PdfEngine.rasterizePages(
+          sourceFile: numbered,
+          dpi: 72,
+        ).first;
+        final bitmap = img.decodePng(page.png)!;
+        final ink = bitmap
+            .where((pixel) => pixel.r < 170)
+            .map((pixel) => (pixel.x, pixel.y))
+            .toList();
+        expect(ink.length, greaterThan(20), reason: 'rotation $rotation');
+        expect(
+          ink.every(
+            (point) =>
+                point.$1 < bitmap.width / 2 && point.$2 < bitmap.height / 2,
+          ),
+          isTrue,
+          reason: 'rotation $rotation',
+        );
+      }
+    },
+  );
   late Directory temp;
   late File source;
   late File logo;

@@ -7,6 +7,7 @@ import 'package:pdf_manipulator/pdf_manipulator.dart';
 import '../../models/pdf_layout_options.dart';
 import '../storage_service.dart';
 import 'pdf_engine.dart';
+import 'pdf_rewrite_inspection.dart';
 import 'page_number_bridge.dart';
 
 /// Small adapters for local operations not exposed by the original app.
@@ -22,21 +23,25 @@ class PdfExtendedTools {
     return File(path);
   }
 
-  static Future<void> _save(PdfEditor editor, File output) =>
-      StorageService.writeAtomically(output, (temporary) async {
-        final sink = await FileSink.create(temporary);
-        try {
-          await editor.save(
-            sink,
-            options: const PdfSaveOptions.fullRewrite(
-              compress: true,
-              garbageCollect: true,
-            ),
-          );
-        } finally {
-          await sink.close();
-        }
-      });
+  static Future<void> _save(
+    PdfEditor editor,
+    File output, {
+    Future<void> Function(File)? verify,
+  }) => StorageService.writeAtomically(output, (temporary) async {
+    final sink = await FileSink.create(temporary);
+    try {
+      await editor.save(
+        sink,
+        options: const PdfSaveOptions.fullRewrite(
+          compress: true,
+          garbageCollect: true,
+        ),
+      );
+    } finally {
+      await sink.close();
+    }
+    await verify?.call(temporary);
+  });
   static Future<File> clean({
     required File sourceFile,
     required String outputPath,
@@ -80,7 +85,36 @@ class PdfExtendedTools {
             embeddedFiles: attachments,
           ),
         );
-        await _save(editor, output);
+        await _save(
+          editor,
+          output,
+          verify: (file) async {
+            final rewritten = await PdfRewriteInspection.read(file);
+            if (attachments &&
+                rewritten.containsAnyName({
+                  '/AF',
+                  '/EF',
+                  '/EmbeddedFile',
+                  '/EmbeddedFiles',
+                  '/FileAttachment',
+                })) {
+              throw ArgumentError(
+                'This PDF uses attachments that cannot be safely removed.',
+              );
+            }
+            if (javascript &&
+                rewritten.containsAnyName({'/JavaScript', '/JS'})) {
+              throw ArgumentError(
+                'This PDF uses JavaScript that cannot be safely removed.',
+              );
+            }
+            if (metadata && rewritten.containsAnyName({'/Metadata'})) {
+              throw ArgumentError(
+                'This PDF uses metadata that cannot be safely removed.',
+              );
+            }
+          },
+        );
       } finally {
         await editor.dispose();
       }
@@ -103,12 +137,18 @@ class PdfExtendedTools {
     try {
       final doc = await pdf.open(FileSource(sourceFile), password: password);
       try {
-        if (forms || annotations) {
-          for (final field in await doc.formFields) {
-            if (field.type == PdfFormFieldType.unknown)
+        final fields = await doc.formFields;
+        if (annotations && !forms && fields.isNotEmpty) {
+          throw ArgumentError('Choose form flattening too for this PDF.');
+        }
+        if (forms) {
+          for (final field in fields) {
+            if (field.type == PdfFormFieldType.unknown ||
+                field.type == PdfFormFieldType.signature) {
               throw ArgumentError(
                 'This PDF contains an unsupported form field. Its appearance cannot be safely flattened.',
               );
+            }
             final value = field.value;
             if (value is PdfTextValue && value.text.runes.any((r) => r > 255))
               throw ArgumentError(
@@ -121,9 +161,54 @@ class PdfExtendedTools {
       }
       final editor = await pdf.edit(FileSource(sourceFile), password: password);
       try {
+        if (annotations) {
+          // Normalize input before inspecting it so the check works with
+          // incremental updates, encrypted inputs and compressed xrefs.
+          await output.parent.create(recursive: true);
+          final scratch = await output.parent.createTemp('.converto-flatten-');
+          try {
+            final preflight = File(p.join(scratch.path, 'preflight.pdf'));
+            await _save(
+              editor,
+              preflight,
+              verify: (file) async {
+                final document = await PdfRewriteInspection.read(file);
+                for (final annotation in document.annotations) {
+                  if (annotation['/Subtype'] == '/Widget') {
+                    if (!forms) {
+                      throw ArgumentError(
+                        'Choose form flattening too for this PDF.',
+                      );
+                    }
+                  } else if (!document.hasNormalAppearance(annotation)) {
+                    throw ArgumentError(
+                      'This PDF contains an annotation without a supported appearance.',
+                    );
+                  }
+                }
+              },
+            );
+          } finally {
+            await scratch.delete(recursive: true);
+          }
+        }
         if (forms) await editor.flattenForms();
         if (annotations) await editor.flattenAnnotations();
-        await _save(editor, output);
+        await _save(
+          editor,
+          output,
+          verify: (file) async {
+            final document = await PdfRewriteInspection.read(file);
+            if (document.annotations.any(
+              (annotation) =>
+                  annotations || annotation['/Subtype'] == '/Widget',
+            )) {
+              throw ArgumentError(
+                'Some selected PDF annotations could not be flattened.',
+              );
+            }
+          },
+        );
       } finally {
         await editor.dispose();
       }
@@ -227,28 +312,13 @@ class PdfExtendedTools {
             rotated ? box.width : box.height,
             image.width / image.height,
           );
-          final l = bounds.left,
-              t = bounds.top,
-              w = bounds.width,
-              h = bounds.height;
-          final (x, y, width, height) = switch (rotation) {
-            90 => (t, l, h, w),
-            180 => (box.width - l - w, t, w, h),
-            270 => (box.width - t - h, box.height - l - w, h, w),
-            _ => (l, box.height - t - h, w, h),
-          };
           final bitmap = rotation == 0
               ? image
               : img.copyRotate(image, angle: -rotation);
           await editor.addImageStamp(
             page,
             MemorySource(img.encodePng(bitmap)),
-            rect: PdfRect(
-              x: box.x + x,
-              y: box.y + y,
-              width: width,
-              height: height,
-            ),
+            rect: _displayToPdfRect(box, rotation, bounds),
             opacity: opacity,
           );
           onProgress?.call((i + 1) / selected.length);
@@ -261,6 +331,26 @@ class PdfExtendedTools {
       await pdf.dispose();
     }
     return output;
+  }
+
+  static PdfRect _displayToPdfRect(
+    PdfRect box,
+    int rotation,
+    ({double left, double top, double width, double height}) bounds,
+  ) {
+    final (:left, :top, :width, :height) = bounds;
+    final (x, y, w, h) = switch (rotation) {
+      90 => (top, left, height, width),
+      180 => (box.width - left - width, top, width, height),
+      270 => (
+        box.width - top - height,
+        box.height - left - width,
+        height,
+        width,
+      ),
+      _ => (left, box.height - top - height, width, height),
+    };
+    return PdfRect(x: box.x + x, y: box.y + y, width: w, height: h);
   }
 
   static List<int> _pages(PdfLayoutOptions options, int total) {
@@ -307,38 +397,59 @@ class PdfExtendedTools {
     await withPageNumberEditor(FileSource(sourceFile), (editor) async {
       for (var i = 0; i < selected.length; i++) {
         final page = selected[i], rotation = infos[page].rotation;
-        final box = await editor.pageMediaBox(page);
-        if (layout.margin * 2 >= math.min(box.width, box.height))
+        final box =
+            await editor.pageCropBox(page) ?? await editor.pageMediaBox(page);
+        final sideways = rotation == 90 || rotation == 270;
+        final pageWidth = sideways ? box.height : box.width;
+        final pageHeight = sideways ? box.width : box.height;
+        final margin = layout.margin;
+        if (margin * 2 >= math.min(pageWidth, pageHeight))
           throw ArgumentError('Margin must leave room on every selected page.');
-        final corner = PdfLayoutOptions.positions.indexOf(layout.position) - 1;
-        final mapped = corner < 0
-            ? 0
-            : switch (rotation) {
-                90 => [2, 0, 3, 1][corner],
-                180 => [3, 2, 1, 0][corner],
-                270 => [1, 3, 0, 2][corner],
-                _ => corner,
-              };
-        fields = corner < 0
-            ? []
-            : [mapped.toDouble(), layout.margin, layout.margin];
+        final label = numbers
+            ? 'Page ${layout.startNumber + i} of ${layout.startNumber + selected.length - 1}'
+            : text;
+        final centered = layout.position == 'center';
+        final width = math.min(
+          pageWidth - 2 * margin,
+          math.max(
+            pageWidth * (centered ? .8 : .3),
+            fontSize * .55 * label.runes.length,
+          ),
+        );
+        final height = math.min(
+          pageHeight - 2 * margin,
+          math.max(pageHeight * (centered ? .4 : .08), fontSize * 1.3),
+        );
+        final rect = _displayToPdfRect(box, rotation, (
+          left: centered
+              ? (pageWidth - width) / 2
+              : layout.position.endsWith('Right')
+              ? pageWidth - margin - width
+              : margin,
+          top: centered
+              ? (pageHeight - height) / 2
+              : layout.position.startsWith('bottom')
+              ? pageHeight - margin - height
+              : margin,
+          width: width,
+          height: height,
+        ));
+        fields = [rect.x, rect.y, rect.width, rect.height];
         await editor.addWatermark(
           page,
-          numbers
-              ? 'Page ${layout.startNumber + i} of ${layout.startNumber + selected.length - 1}'
-              : text,
+          label,
           style: PdfWatermarkStyle(
             fontSize: fontSize,
             opacity: opacity,
             rotation: angle + rotation,
+            color: numbers ? PdfColor.black : PdfColor.gray,
           ),
-          position: corner < 0
-              ? const PdfWatermarkPosition.center()
-              : PdfWatermarkPosition.corner(
-                  PdfCorner.values[mapped],
-                  marginX: layout.margin,
-                  marginY: layout.margin,
-                ),
+          position: PdfWatermarkPosition.exact(
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+          ),
         );
         onProgress?.call((i + 1) / selected.length);
       }

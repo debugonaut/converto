@@ -70,6 +70,33 @@ Future<List<Map<String, Object?>>> auditExtendedGui(Directory root) async {
       outputName: name ?? tool.name,
     ),
   );
+  Future<List<String>> reject(
+    ToolId tool,
+    File input,
+    String name,
+    String message, {
+    Map<String, Object> options = const {},
+  }) async {
+    final bytes = input.readAsBytesSync();
+    try {
+      await run(tool, [input], name: name, options: options);
+    } on GuiInputFailure catch (error) {
+      check(error.message.contains(message), 'Unexpected rejection: $error');
+      check(
+        !Directory('${scratch.path}/out').listSync().any(
+          (entry) => entry.uri.pathSegments.last.startsWith(name),
+        ),
+        'Rejected operation left an output',
+      );
+      check(
+        base64Encode(input.readAsBytesSync()) == base64Encode(bytes),
+        'Rejected operation changed the input',
+      );
+      return [];
+    }
+    throw StateError('Unsafe PDF operation was accepted');
+  }
+
   final base = await save(
     pw.Document(title: 'Synthetic audit title')..addPage(
       pw.Page(
@@ -133,9 +160,11 @@ Future<List<Map<String, Object?>>> auditExtendedGui(Directory root) async {
         '/JS': PdfString.fromString('/* synthetic audit action */'),
       });
       source.addPage(pw.Page(build: (_) => pw.Text('Readable page')));
-      PdfaAttachedFiles(source.document, [
+      final files = PdfaAttachedFiles(source.document, [
         PdfaAttachedFile(name: 'sample.txt', data: 'local fixture'),
       ]);
+      source.document.pdfNames.params.merge(files.catalogNames());
+      source.document.catalog.attached = null;
       final attached = await save(source, 'attached');
       final engine = native.Pdf();
       try {
@@ -186,6 +215,35 @@ Future<List<Map<String, Object?>>> auditExtendedGui(Directory root) async {
       }
     },
   );
+  await exercise('clean refuses to leave an associated file behind', () async {
+    final doc = pw.Document()
+      ..addPage(pw.Page(build: (_) => pw.Text('Associated file fixture')));
+    PdfaAttachedFiles(doc.document, [
+      PdfaAttachedFile(name: 'associated.txt', data: 'local fixture'),
+    ]);
+    return reject(
+      ToolId.clean,
+      await save(doc, 'associated'),
+      'associated-rejected',
+      'attachments that cannot be safely removed',
+    );
+  });
+  await exercise('clean refuses to leave page JavaScript behind', () async {
+    final doc = pw.Document()
+      ..addPage(pw.Page(build: (_) => pw.Text('Page action fixture')));
+    doc.document.pdfPageList.pages.single.params['/AA'] = PdfDict.values({
+      '/O': PdfDict.values({
+        '/S': const PdfName('/JavaScript'),
+        '/JS': PdfString.fromString('/* synthetic page action */'),
+      }),
+    });
+    return reject(
+      ToolId.clean,
+      await save(doc, 'page-script'),
+      'script-rejected',
+      'JavaScript that cannot be safely removed',
+    );
+  });
   await exercise(
     'flatten keeps visible form value and removes field interactivity',
     () async {
@@ -221,30 +279,56 @@ Future<List<Map<String, Object?>>> auditExtendedGui(Directory root) async {
       return result.outputs;
     },
   );
-  await exercise('annotations-only flatten preserves form fields', () async {
-    final form = File('${scratch.path}/form.pdf');
-    final result = await run(
+  await exercise('annotations-only flatten protects editable widgets', () {
+    return reject(
       ToolId.flatten,
-      [form],
+      File('${scratch.path}/form.pdf'),
+      'widget-rejected',
+      'Choose form flattening too',
       options: {'flattenForms': false},
-      name: 'annotations-only',
     );
-    final engine = native.Pdf();
-    try {
-      final doc = await engine.open(FileSource(File(result.outputs.single)));
-      try {
-        check(
-          (await doc.formFields).length == 1,
-          'Annotations-only flatten removed a form field',
-        );
-      } finally {
-        await doc.dispose();
-      }
-    } finally {
-      await engine.dispose();
-    }
-    return result.outputs;
   });
+  await exercise('flatten refuses an annotation with no appearance', () async {
+    final doc = pw.Document()
+      ..addPage(
+        pw.Page(
+          build: (_) => pw.Annotation(
+            builder: pw.AnnotationSquare(color: PdfColors.blue),
+            child: pw.SizedBox(width: 100, height: 100),
+          ),
+        ),
+      );
+    return reject(
+      ToolId.flatten,
+      await save(doc, 'square'),
+      'square-rejected',
+      'annotation without a supported appearance',
+    );
+  });
+  await exercise(
+    'flatten paints a supported annotation into page content',
+    () async {
+      final watermarked = await PdfEngine.watermark(
+        sourceFile: base,
+        outputPath: '${scratch.path}/stamp.pdf',
+        text: 'Flattened stamp',
+        angle: 0,
+        opacity: 1,
+      );
+      final result = await run(
+        ToolId.flatten,
+        [watermarked],
+        options: {'flattenForms': false},
+        name: 'annotation-painted',
+      );
+      final output = File(result.outputs.single);
+      check(
+        (await PdfEngine.extractText(output)).contains('Flattened stamp'),
+        'Flatten lost the annotation appearance',
+      );
+      return result.outputs;
+    },
+  );
   try {
     await Process.run('openssl', ['version']);
     await exercise(
