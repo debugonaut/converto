@@ -51,6 +51,28 @@ class PdfExtendedTools {
     try {
       final editor = await pdf.edit(FileSource(sourceFile), password: password);
       try {
+        // The native rewrite does not automatically carry the source Info
+        // dictionary. Keep the supported fields when metadata is unselected.
+        if (!metadata) {
+          final doc = await pdf.open(
+            FileSource(sourceFile),
+            password: password,
+          );
+          try {
+            if (doc.title?.isNotEmpty ?? false)
+              await editor.setTitle(doc.title!);
+            if (doc.author?.isNotEmpty ?? false)
+              await editor.setAuthor(doc.author!);
+            if (doc.subject?.isNotEmpty ?? false)
+              await editor.setSubject(doc.subject!);
+            if (doc.producer?.isNotEmpty ?? false)
+              await editor.setProducer(doc.producer!);
+            if (doc.creationDate?.isNotEmpty ?? false)
+              await editor.setCreationDate(doc.creationDate!);
+          } finally {
+            await doc.dispose();
+          }
+        }
         await editor.sanitize(
           PdfSanitizeOptions(
             metadata: metadata,

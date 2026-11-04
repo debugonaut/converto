@@ -74,6 +74,8 @@ class WorkspaceValidation {
           PdfEngine.parsePageList(text('pages'), preview!.pageCount);
         } on ArgumentError catch (error) {
           errors['pages'] = '${error.message}';
+        } on FormatException catch (error) {
+          errors['pages'] = error.message;
         }
       }
     }
@@ -104,13 +106,17 @@ class WorkspaceValidation {
     if ([ToolId.extract, ToolId.organize].contains(tool) &&
         text('pages').isEmpty)
       errors['pages'] = 'Select at least one page.';
-    if ([ToolId.extract, ToolId.organize, ToolId.split].contains(tool) &&
+    if (([ToolId.extract, ToolId.organize].contains(tool) ||
+            (tool == ToolId.split &&
+                !['count', 'size'].contains(text('splitMode')))) &&
         text('pages').isNotEmpty &&
         preview?.kind == 'pdf') {
       try {
         PdfEngine.parsePageGroups(text('pages'), preview!.pageCount);
       } on ArgumentError catch (error) {
         errors['pages'] = '${error.message}';
+      } on FormatException catch (error) {
+        errors['pages'] = error.message;
       }
     }
     if (tool == ToolId.split) {

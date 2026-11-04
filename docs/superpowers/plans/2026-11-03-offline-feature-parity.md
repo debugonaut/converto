@@ -81,4 +81,10 @@ Task 1: complete — new PDF adapters and layout model; focused PDF/converter su
 
 Task 2: complete — all native unit tests 155/155 passed. Nine new executor/capability regressions cover the six tools, real standalone HTML, actual embedded image types, naming, invalid credentials, transactional cleanup and size splitting. The existing CLI keeps strict maximum-size behavior; the GUI explicitly retains oversized single pages and reports them.
 
-Progress: task 3 in progress; task 4 pending.
+Task 3: complete. Added the native controls, temporary credential cleanup and a real rendered watermark preview. The regression suite covers enlarged text, invalid and inactive page ranges, cancelled selection, clearing secrets and page navigation. Offscreen phone and desktop renders passed.
+
+Task 4: version 1.2.0+3 is set across the Flutter app, CLI and Node launcher. The expanded app executor audit passed 41 checks, including actual Tesseract OCR and a synthetic certificate. The Android build and package audit passed before the final preview and cleanup fixes, so a fresh build is required after review. The macOS build stopped at the Xcode prerequisite. The existing native CI workflow covers macOS, Windows and Linux. The Scriptable suite passed all 11 checks again. Physical iPhone validation remains pending.
+
+Ruling: preserve supported PDF Info fields explicitly when cleaning leaves metadata selected to keep. The bundled engine rewrites the Info dictionary, so uncommon fields may be rewritten. The real-file audit verifies title retention and selected attachment and JavaScript removal.
+
+Progress: source and test coverage ready for independent review. Final Android packaging and native runner approval pending.

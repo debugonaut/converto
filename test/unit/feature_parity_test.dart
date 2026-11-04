@@ -3,12 +3,54 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:pdf/widgets.dart' as pw;
 import 'package:converto/models/gui/tool_definition.dart';
+import 'package:converto/models/gui/file_preview.dart';
 import 'package:converto/services/gui/gui_executor.dart';
 import 'package:converto/services/gui/tool_capabilities.dart';
 import 'package:converto/services/gui/workspace_validation.dart';
 import 'package:converto/services/pdf/pdf_engine.dart';
 
 void main() {
+  test('inactive page ranges do not block size or count splitting', () {
+    const preview = FilePreview(path: '/sample.pdf', kind: 'pdf', pageCount: 2);
+    for (final mode in ['count', 'size']) {
+      expect(
+        WorkspaceValidation.check(ToolId.split, {
+          'splitMode': mode,
+          'pages': '99',
+          'every': '1',
+          'maxSizeMb': '10',
+        }, preview: preview),
+        isEmpty,
+      );
+    }
+  });
+  test(
+    'invalid active page ranges become inline errors instead of exceptions',
+    () {
+      const preview = FilePreview(
+        path: '/sample.pdf',
+        kind: 'pdf',
+        pageCount: 2,
+      );
+      for (final tool in [
+        ToolId.extract,
+        ToolId.organize,
+        ToolId.split,
+        ToolId.watermark,
+        ToolId.pageNumbers,
+      ]) {
+        final errors = WorkspaceValidation.check(tool, {
+          'pages': '99',
+          'splitMode': 'ranges',
+          'text': 'DRAFT',
+          'opacity': '.2',
+          'angle': '0',
+          'fontSize': '20',
+        }, preview: preview);
+        expect(errors.keys, contains('pages'), reason: tool.name);
+      }
+    },
+  );
   late Directory temp;
   late File first, second;
   setUp(() async {
