@@ -95,8 +95,8 @@ void main() {
     () async {
       final bad = File('${scratch.path}/bad.pdf')
         ..writeAsStringSync('Invalid PDF');
-      final folder = Directory('${scratch.path}/out')..createSync();
-      final existing = File('${folder.path}/merged.pdf')
+      final folder = Directory(p.join(scratch.path, 'out'))..createSync();
+      final existing = File(p.join(folder.path, 'merged.pdf'))
         ..writeAsStringSync('keep');
       await expectLater(
         run(ToolId.merge, [pdf.path, image.path, bad.path]),
