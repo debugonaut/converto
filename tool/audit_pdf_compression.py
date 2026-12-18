@@ -382,7 +382,7 @@ def compare(source, output, level, fixture):
             "renderPsnr": rendered, "issues": sorted(set(issues))}
 
 
-def run_gui(cases, dart, folder, files, env):
+def run_gui(cases, command, folder, files, env):
     requests = []
     for case in cases:
         directory = folder / case["name"]
@@ -392,7 +392,7 @@ def run_gui(cases, dart, folder, files, env):
         requests.append(dict(case, directory=str(directory),
                              inputs=[str(files[name]) for name in case["fixtures"]]))
     run = subprocess.run(
-        [dart, "tool/audit_pdf_compression.dart"],
+        command,
         input="".join(json.dumps(case) + "\n" for case in requests),
         cwd=ROOT, env=env, encoding="utf-8", check=True, capture_output=True, timeout=360,
     )
@@ -581,7 +581,7 @@ def terminal_checks(command, files, root, env):
         elif style == "console-slash":
             code, console = console_run(command, env_for_run,
                                         [("converto ›", f'/compress "{source}" {level} -o "{output}"'),
-                                         ("Continue", ""), ("converto ›", "/exit")])
+                                         ("Continue", "/exit")])
         else:
             reply = subprocess.run([*command, *arguments], input=stdin, capture_output=True, cwd=ROOT,
                                    env=env_for_run, encoding="utf-8", errors="replace", timeout=90)
@@ -619,6 +619,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dart", default=shutil.which("dart") or "dart")
     parser.add_argument("--binary", type=Path, help="Use a current local CLI bundle for terminal cases")
+    parser.add_argument("--worker-binary", type=Path, help="Use a native-asset bundle for desktop worker cases")
     parser.add_argument("--output", type=Path, default=ROOT / "build/audit/pdf-compression")
     parser.add_argument("--photo", type=Path, action="append", default=[])
     parser.add_argument("--strict", action="store_true")
@@ -633,7 +634,8 @@ def main():
     files = fixtures(root / "inputs", env, args.photo)
     hashes = {name: digest(file) for name, file in files.items()}
     print(f"Running Compress PDF matrix using {len(files)} fixtures in {root}", flush=True)
-    gui = run_gui(matrix(files), args.dart, root / "gui", files, env)
+    driver = [str(args.worker_binary.resolve())] if args.worker_binary else [args.dart, "tool/audit_pdf_compression.dart"]
+    gui = run_gui(matrix(files), driver, root / "gui", files, env)
     print("Worker cases complete", flush=True)
     terminal = [] if args.skip_terminal else terminal_checks(command, files, root / "terminal", env)
     changes = [name for name, path in files.items() if hashes[name] != digest(path)]
