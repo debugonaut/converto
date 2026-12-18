@@ -13,6 +13,7 @@ import 'package:converto/services/file_operations.dart';
 import 'input_parser.dart';
 import 'terminal_input.dart';
 import 'command_catalog.dart';
+import 'scan_pdf_command.dart';
 import 'slash_prompt.dart';
 import 'terminal_ui.dart';
 
@@ -92,6 +93,8 @@ class InteractiveShell {
 
         if (slashCommand == '/convert') {
           await _parseConvertCommand(commandArgs);
+        } else if (slashCommand == '/scan-pdf') {
+          await ScanPdfCommand.invoke(_tokenize(commandArgs));
         } else if (slashCommand == '/merge') {
           await _parseMergeCommand(commandArgs);
         } else if (slashCommand == '/split') {
@@ -514,7 +517,11 @@ class InteractiveShell {
       borderColor: TerminalUI.cyan,
     );
 
-    final actions = _actionsFor(category);
+    final actions = [
+      ..._actionsFor(category),
+      if (category == FileCategory.pdf || targets.contains('pdf'))
+        const _FileAction('Create scanned PDF (grayscale)', _FileActionKind.scanPdf),
+    ];
     stdout.writeln(
       TerminalUI.style('What do you want to do?', TerminalUI.bold),
     );
@@ -553,6 +560,9 @@ class InteractiveShell {
         return _promptWatermark(file);
       case _FileActionKind.exportImages:
         return _promptPdfToImages(file);
+      case _FileActionKind.scanPdf:
+        await ScanPdfCommand.invoke(['--', file.path]);
+        return true;
       case _FileActionKind.editImage:
         return _promptEditImage(file);
       case _FileActionKind.details:
@@ -2524,6 +2534,7 @@ enum _FileActionKind {
   merge,
   split,
   compress,
+  scanPdf,
   watermark,
   exportImages,
   editImage,

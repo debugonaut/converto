@@ -615,35 +615,73 @@ class PdfEngine {
   static Stream<PdfRasterPage> rasterizePages({
     required File sourceFile,
     int dpi = 150,
+    Future<void> Function()? checkpoint,
   }) async* {
     if (dpi < 1) throw ArgumentError('DPI must be positive.');
     final doc = await _instance.open(FileSource(sourceFile));
     try {
+      final sizes = await _scanPageSizes(sourceFile);
+      if (sizes.length != doc.pageCount) {
+        throw StateError('Could not verify all scan page sizes.');
+      }
       for (var index = 0; index < doc.pageCount; index++) {
+        await checkpoint?.call();
+        final size = sizes[index];
         final info = doc.pages[index];
-        Uint8List? bytes;
-        await for (final page in doc.render(
-          pages: PdfPages.single(index),
-          size: PdfRenderSize(
-            maxWidth: math.max(1, (info.effectiveWidth * dpi / 72).round()),
-            maxHeight: math.max(1, (info.effectiveHeight * dpi / 72).round()),
-          ),
-        )) {
-          bytes = page.data;
-          break;
+        final rotated = info.rotation % 180 == 90;
+        final width = rotated ? size.height : size.width;
+        final height = rotated ? size.width : size.height;
+        final pixelWidth = math.max(1, (width * dpi / 72).ceil());
+        final pixelHeight = math.max(1, (height * dpi / 72).ceil());
+        // Fit computes its scale on the media box before rendering the crop.
+        final scale = size.unit * dpi / 72;
+        final mediaWidth = (math.max(1, info.effectiveWidth) * scale).ceil();
+        final mediaHeight = (math.max(1, info.effectiveHeight) * scale).ceil();
+        // The native renderer silently reduces resolution past this limit.
+        if (pixelWidth > 16000000 ~/ pixelHeight ||
+            mediaWidth > 0xffffffff ||
+            mediaHeight > 0xffffffff) {
+          throw ArgumentError(
+            'Page ${index + 1} cannot render at $dpi DPI. Choose a lower DPI.',
+          );
         }
-        if (bytes == null || bytes.isEmpty) {
+        final page = await doc
+            .render(
+              pages: PdfPages.single(index),
+              size: PdfRenderSize(
+                maxWidth: math.max(1, mediaWidth),
+                maxHeight: math.max(1, mediaHeight),
+              ),
+            )
+            .first;
+        if (page.data.isEmpty) {
           throw StateError('Page ${index + 1} did not render.');
         }
-        yield PdfRasterPage(
-          bytes,
-          info.effectiveWidth,
-          info.effectiveHeight,
-          doc.pageCount,
-        );
+        yield PdfRasterPage(page.data, width, height, doc.pageCount);
       }
     } finally {
       await doc.dispose();
+    }
+  }
+
+  static Future<List<ScanPageSize>> _scanPageSizes(File source) async {
+    try {
+      return (await PdfRewriteInspection.read(source)).scanPageSizes();
+    } on ArgumentError {
+      // A full rewrite resolves compressed object streams and revisions.
+      final staging = await Directory.systemTemp.createTemp('converto-scan-');
+      try {
+        final copy = File(p.join(staging.path, 'layout.pdf'));
+        final editor = await _instance.edit(FileSource(source));
+        try {
+          await _writeAtomically(copy, (sink) => editor.save(sink));
+        } finally {
+          await editor.dispose();
+        }
+        return (await PdfRewriteInspection.read(copy)).scanPageSizes();
+      } finally {
+        await staging.delete(recursive: true);
+      }
     }
   }
 

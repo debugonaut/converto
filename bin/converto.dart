@@ -2,6 +2,7 @@ import 'dart:io';
 import '../lib/core/constants/app_version.dart';
 import 'package:args/args.dart';
 import 'package:converto/core/terminal/slash_prompt.dart';
+import 'package:converto/core/terminal/scan_pdf_command.dart';
 import 'package:converto/core/terminal/terminal_input.dart';
 import 'package:args/command_runner.dart';
 import 'package:converto/core/constants/format_types.dart';
@@ -59,6 +60,7 @@ Future<void> _run(List<String> args) async {
 
     const knownCommands = {
       'convert',
+      'scan-pdf',
       'merge',
       'split',
       'extract',
@@ -105,6 +107,7 @@ Future<void> _run(List<String> args) async {
           'Converto - 100% Offline Local File Converter CLI for Android, Windows, macOS, and Linux.',
         )
         ..addCommand(ConvertCommand())
+        ..addCommand(ScanPdfCommand())
         ..addCommand(MergeCommand())
         ..addCommand(SplitCommand())
         ..addCommand(ExtractCommand())
