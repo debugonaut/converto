@@ -733,6 +733,17 @@ class PdfEngine {
           if (page.data.isEmpty) {
             throw StateError('Page $pageNumber did not render.');
           }
+          final formatLimit = switch (ext) {
+            'jpg' => 65535,
+            'webp' => 16383,
+            _ => maxPixels,
+          };
+          if (page.width > formatLimit || page.height > formatLimit) {
+            throw ArgumentError(
+              'Page $pageNumber exceeds the $ext dimension limit of '
+              '$formatLimit pixels. Choose a lower DPI or use PNG.',
+            );
+          }
           final staged = File(p.join(stage.path, '$pageNumber.$ext'));
           if (ext == 'webp') {
             final png = File(p.join(stage.path, 'source.png'));
