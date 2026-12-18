@@ -38,6 +38,7 @@ def check_result(path, source, selection, rich=False):
     with pdf.open(path) as result, pdf.open(source) as original:
         assert len(result) == len(selection), (len(result), selection)
         visible = {result.page_xref(index) for index in range(len(result))}
+        assert len(visible) == len(result), 'Repeated outputs must have distinct PDF page references'
         stored = {xref for xref in range(1, result.xref_length())
                   if result.xref_get_key(xref, 'Type')[1] == '/Page'}
         assert stored == visible, f'Output still contains omitted pages: {stored - visible}'

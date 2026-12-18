@@ -1,6 +1,11 @@
 part of 'pdf_rewrite_inspection.dart';
 
-typedef _MergePage = ({_Reference reference, _Dictionary dictionary});
+typedef _MergePage = ({
+  _Reference reference,
+  _Dictionary dictionary,
+  _Reference parent,
+  int childIndex,
+});
 typedef _MergeLink = ({
   int page,
   int annotation,
@@ -128,6 +133,7 @@ class PdfMergeLayout {
     }
     final changed = <_Reference, _Dictionary>{};
     final pruned = <_Reference, Object>{};
+    if (discardOmittedPages) _separateRepeatedPages(pdf, pages, changed);
     var offset = 0;
     for (final input in inputs) {
       for (final link in input._links) {
@@ -191,6 +197,38 @@ class PdfMergeLayout {
     if (changed.isEmpty && pruned.isEmpty) return false;
     await _append(output, pdf, {...changed, ...pruned});
     return true;
+  }
+
+  static void _separateRepeatedPages(
+    PdfRewriteInspection pdf,
+    List<_MergePage> pages,
+    Map<_Reference, _Dictionary> changed,
+  ) {
+    final seen = <_Reference>{};
+    // Distinct leaves make a link unambiguous even when the input page was
+    // selected twice. Readers disagree on which occurrence of a reused leaf
+    // a destination should address.
+    var nextObject = pdf._objects.keys.fold<int>(
+      int.tryParse('${pdf._trailer['/Size']}') ?? 0,
+      (next, ref) => math.max(next, ref.object + 1),
+    );
+    for (final (index, page) in pages.indexed) {
+      if (seen.add(page.reference)) continue;
+      final reference = (object: nextObject++, generation: 0);
+      final parent = changed[page.parent] ?? pdf._resolve(page.parent);
+      if (parent is! _Dictionary) _unverifiable();
+      final kids = pdf._resolve(parent['/Kids']);
+      if (kids is! List<Object>) _unverifiable();
+      final updated = List<Object>.of(kids)..[page.childIndex] = reference;
+      changed[page.parent] = {...parent, '/Kids': updated};
+      changed[reference] = page.dictionary;
+      pages[index] = (
+        reference: reference,
+        dictionary: page.dictionary,
+        parent: page.parent,
+        childIndex: page.childIndex,
+      );
+    }
   }
 
   static Object _withoutOmittedPages(Object value, Set<_Reference> omitted) {
@@ -312,7 +350,13 @@ class PdfMergeLayout {
     final visited = <_Reference>{};
     const inheritable = ['/Resources', '/MediaBox', '/CropBox', '/Rotate'];
 
-    void visit(Object? reference, _Dictionary inherited, int depth) {
+    void visit(
+      Object? reference,
+      _Dictionary inherited,
+      int depth,
+      _Reference? parent,
+      int childIndex,
+    ) {
       if (depth > 128 || reference is! _Reference) {
         _unverifiable();
       }
@@ -329,12 +373,12 @@ class PdfMergeLayout {
         if (!visited.add(reference)) _unverifiable();
         final kids = pdf._resolve(dictionary['/Kids']);
         if (kids is! List<Object>) _unverifiable();
-        for (final kid in kids) {
-          visit(kid, attributes, depth + 1);
+        for (final (index, kid) in kids.indexed) {
+          visit(kid, attributes, depth + 1, reference, index);
         }
         return;
       }
-      if (dictionary['/Type'] != '/Page') _unverifiable();
+      if (dictionary['/Type'] != '/Page' || parent == null) _unverifiable();
       // Imported pages share the first document's root. Materialize defaults
       // when they would otherwise inherit an unrelated value from that root.
       for (final key in defaultsToOverride) {
@@ -352,10 +396,15 @@ class PdfMergeLayout {
           )) {
         inheritedChanges[reference] = {...dictionary, ...attributes};
       }
-      result.add((reference: reference, dictionary: dictionary));
+      result.add((
+        reference: reference,
+        dictionary: dictionary,
+        parent: parent,
+        childIndex: childIndex,
+      ));
     }
 
-    visit(root['/Pages'], const {}, 0);
+    visit(root['/Pages'], const {}, 0, null, 0);
     return result;
   }
 
@@ -384,7 +433,15 @@ class PdfMergeLayout {
         await writer.writeString(object, encoding: latin1);
         offset += object.length;
       }
-      final trailer = {...pdf._trailer, '/Prev': '${pdf._xref}'};
+      final size = math.max(
+        int.tryParse('${pdf._trailer['/Size']}') ?? 0,
+        references.last.object + 1,
+      );
+      final trailer = {
+        ...pdf._trailer,
+        '/Size': '$size',
+        '/Prev': '${pdf._xref}',
+      };
       await writer.writeString(
         '${xref}trailer\n${_encode(trailer)}\nstartxref\n$offset\n%%EOF\n',
         encoding: latin1,
