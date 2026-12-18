@@ -36,6 +36,15 @@ class FileOperations {
       throw ArgumentError('File not found: ${sourceFile.path}');
     if (quality < 1 || quality > 100)
       throw ArgumentError('Quality must be 1-100.');
+    if (outputPath != null) {
+      final destination = File(outputPath);
+      if (await destination.exists() &&
+          await _aliases(sourceFile, destination)) {
+        throw ArgumentError(
+          'Choose a conversion output path separate from the input file.',
+        );
+      }
+    }
     final ext = FileUtils.getExtension(sourceFile.path);
     final target = targetFormat.replaceFirst(RegExp(r'^\.'), '').toLowerCase();
     final converter = converters
@@ -74,6 +83,12 @@ class FileOperations {
     return category == FileCategory.image || category == FileCategory.pdf;
   }
 
+  static Future<bool> _aliases(File source, File destination) async =>
+      FileSystemEntity.identical(
+        await source.resolveSymbolicLinks(),
+        await destination.resolveSymbolicLinks(),
+      );
+
   static Future<File> merge({
     required List<File> files,
     String? outputPath,
@@ -94,10 +109,8 @@ class FileOperations {
       explicitDestinationPath: outputPath,
     );
     if (await output.exists()) {
-      final destination = await output.resolveSymbolicLinks();
       for (final source in files) {
-        final input = await source.resolveSymbolicLinks();
-        if (await FileSystemEntity.identical(input, destination)) {
+        if (await _aliases(source, output)) {
           throw ArgumentError(
             'Choose a merge output path separate from the input files.',
           );

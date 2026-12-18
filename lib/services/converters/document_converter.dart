@@ -13,6 +13,9 @@ import '../pdf/pdf_text.dart';
 import 'base_converter.dart';
 
 class DocumentConverter extends BaseConverter {
+  static const docxFallbackNotice =
+      'Built-in DOCX conversion preserves text and basic tables. Use local LibreOffice to retain images and document layout.';
+
   @override
   String get name => 'Document Conversion Engine (Android & Windows)';
 
@@ -74,9 +77,7 @@ class DocumentConverter extends BaseConverter {
     onProgress?.call(0.4);
 
     if (cleanExt == 'docx') {
-      stderr.writeln(
-        'Using text/table-only DOCX fallback; images and original pagination are not preserved.',
-      );
+      stderr.writeln(docxFallbackNotice);
       return await _convertDocxToPdf(
         sourceFile,
         originalName,
@@ -98,46 +99,26 @@ class DocumentConverter extends BaseConverter {
     void Function(double progress)? onProgress,
   }) async {
     onProgress?.call(0.5);
-    final bytes = await sourceFile.readAsBytes();
-    final archive = ZipDecoder().decodeBytes(bytes);
-
-    // Find document.xml inside word/
-    final documentFile = archive.firstWhere(
-      (file) => file.name == 'word/document.xml',
-      orElse: () => throw Exception('Invalid DOCX: missing word/document.xml'),
-    );
-
-    final xmlString = utf8.decode(documentFile.content as List<int>);
-    final document = XmlDocument.parse(xmlString);
+    final body = await _readWordBody(sourceFile);
+    final namespace = body.name.namespaceUri;
     PdfText.requireBasicFont(
-      document.findAllElements('w:t').map((e) => e.innerText).join(),
+      body
+          .findAllElements('t', namespace: namespace)
+          .map((e) => e.innerText)
+          .join(),
     );
 
     onProgress?.call(0.7);
     final pdf = pw.Document();
     final List<pw.Widget> contentWidgets = [];
 
-    // Parse paragraphs and tables from document body
-    final body = document.findAllElements('w:body').firstOrNull;
-    if (body != null) {
-      for (final child in body.children) {
-        if (child is! XmlElement) continue;
-
-        if (child.name.local == 'p') {
-          // Paragraph element
-          final paragraphWidget = _parseParagraph(child);
-          if (paragraphWidget != null) {
-            contentWidgets.add(paragraphWidget);
-            contentWidgets.add(pw.SizedBox(height: 6));
-          }
-        } else if (child.name.local == 'tbl') {
-          // Table element
-          final tableWidget = _parseTable(child);
-          if (tableWidget != null) {
-            contentWidgets.add(tableWidget);
-            contentWidgets.add(pw.SizedBox(height: 10));
-          }
-        }
+    for (final child in _wordBlocks(body, namespace)) {
+      if (child.name.local == 'p') {
+        contentWidgets.addAll(_parseParagraph(child, namespace));
+      } else {
+        final table = _parseTable(child, namespace);
+        if (table != null)
+          contentWidgets.addAll([table, pw.SizedBox(height: 10)]);
       }
     }
 
@@ -170,43 +151,119 @@ class DocumentConverter extends BaseConverter {
     );
   }
 
-  pw.Widget? _parseParagraph(XmlElement pElement) {
-    final runs = pElement.findAllElements('w:r');
-    final List<pw.InlineSpan> spans = [];
-
-    for (final r in runs) {
-      final t = r.findElements('w:t').firstOrNull?.innerText;
-      if (t == null || t.isEmpty) continue;
-
-      final isBold = r.findAllElements('w:b').isNotEmpty;
-      final isItalic = r.findAllElements('w:i').isNotEmpty;
-
-      spans.add(
-        pw.TextSpan(
-          text: t,
-          style: pw.TextStyle(
-            fontWeight: isBold ? pw.FontWeight.bold : pw.FontWeight.normal,
-            fontStyle: isItalic ? pw.FontStyle.italic : pw.FontStyle.normal,
-            fontSize: 11,
-          ),
-        ),
-      );
+  Future<XmlElement> _readWordBody(File file) async {
+    final archive = ZipDecoder().decodeBytes(await file.readAsBytes());
+    final part = archive.findFile('word/document.xml');
+    if (part == null)
+      throw const FormatException('Invalid DOCX: missing word/document.xml.');
+    final root = XmlDocument.parse(
+      utf8.decode(part.content as List<int>),
+    ).rootElement;
+    final body = root
+        .findElements('body', namespace: root.name.namespaceUri)
+        .firstOrNull;
+    if (root.name.local != 'document' || body == null) {
+      throw const FormatException('Invalid DOCX: missing Word document body.');
     }
-
-    if (spans.isEmpty) return null;
-    return pw.RichText(text: pw.TextSpan(children: spans));
+    return body;
   }
 
-  pw.Widget? _parseTable(XmlElement tblElement) {
-    final rows = tblElement.findAllElements('w:tr');
+  Iterable<XmlElement> _wordBlocks(XmlElement parent, String? namespace) sync* {
+    for (final child in parent.childElements.where(
+      (element) => element.name.namespaceUri == namespace,
+    )) {
+      switch (child.name.local) {
+        case 'p' || 'tbl':
+          yield child;
+        case 'sdt' || 'sdtContent' || 'customXml' || 'ins':
+          yield* _wordBlocks(child, namespace);
+      }
+    }
+  }
+
+  String _runText(XmlElement element) => switch (element.name.local) {
+    't' => element.innerText,
+    'tab' => '    ',
+    'br' || 'cr' => '\n',
+    'noBreakHyphen' => '-',
+    _ => '',
+  };
+
+  bool _wordFlag(XmlElement? properties, String key, String? namespace) {
+    final option = properties
+        ?.findElements(key, namespace: namespace)
+        .firstOrNull;
+    return option != null &&
+        !{
+          '0',
+          'false',
+          'off',
+        }.contains(option.getAttribute('val', namespace: namespace));
+  }
+
+  Iterable<pw.Widget> _parseParagraph(
+    XmlElement paragraph,
+    String? namespace,
+  ) sync* {
+    final properties = paragraph
+        .findElements('pPr', namespace: namespace)
+        .firstOrNull;
+    if (_wordFlag(properties, 'pageBreakBefore', namespace)) yield pw.NewPage();
+    var spans = <pw.InlineSpan>[];
+    pw.Widget richText() => pw.RichText(
+      text: pw.TextSpan(children: spans),
+      overflow: pw.TextOverflow.span,
+    );
+    for (final run in paragraph.findAllElements('r', namespace: namespace)) {
+      final properties = run
+          .findElements('rPr', namespace: namespace)
+          .firstOrNull;
+      final style = pw.TextStyle(
+        fontWeight: _wordFlag(properties, 'b', namespace)
+            ? pw.FontWeight.bold
+            : pw.FontWeight.normal,
+        fontStyle: _wordFlag(properties, 'i', namespace)
+            ? pw.FontStyle.italic
+            : pw.FontStyle.normal,
+        fontSize: 11,
+      );
+      for (final element in run.childElements.where(
+        (node) => node.name.namespaceUri == namespace,
+      )) {
+        if (element.name.local == 'br' &&
+            element.getAttribute('type', namespace: namespace) == 'page') {
+          if (spans.isNotEmpty) yield richText();
+          spans = [];
+          yield pw.NewPage();
+        } else {
+          final text = _runText(element);
+          if (text.isNotEmpty) spans.add(pw.TextSpan(text: text, style: style));
+        }
+      }
+    }
+    if (spans.isNotEmpty) yield richText();
+    yield pw.SizedBox(height: 6);
+  }
+
+  String _paragraphText(XmlElement paragraph, String? namespace) => paragraph
+      .findAllElements('r', namespace: namespace)
+      .expand((run) => run.childElements)
+      .where((element) => element.name.namespaceUri == namespace)
+      .map(_runText)
+      .join();
+
+  pw.Widget? _parseTable(XmlElement table, String? namespace) {
+    final rows = table.findElements('tr', namespace: namespace);
     final List<List<String>> tableData = [];
 
     for (final row in rows) {
-      final cells = row.findAllElements('w:tc');
+      final cells = row.findElements('tc', namespace: namespace);
       final List<String> rowData = [];
       for (final cell in cells) {
-        final textElements = cell.findAllElements('w:t');
-        final cellText = textElements.map((e) => e.innerText).join(' ');
+        final cellText = cell
+            .findAllElements('p', namespace: namespace)
+            .map((paragraph) => _paragraphText(paragraph, namespace))
+            .join('\n');
         rowData.add(cellText.trim());
       }
       if (rowData.isNotEmpty) {
@@ -278,19 +335,12 @@ class DocumentConverter extends BaseConverter {
     String extracted = '';
 
     if (ext == 'docx') {
-      final bytes = await sourceFile.readAsBytes();
-      final archive = ZipDecoder().decodeBytes(bytes);
-      final docFile = archive.firstWhere(
-        (f) => f.name == 'word/document.xml',
-        orElse: () => throw Exception('Invalid DOCX'),
-      );
-      final xmlString = utf8.decode(docFile.content as List<int>);
-      final document = XmlDocument.parse(xmlString);
-      final paragraphs = document.findAllElements('w:p');
+      final body = await _readWordBody(sourceFile);
+      final namespace = body.name.namespaceUri;
+      final paragraphs = body.findAllElements('p', namespace: namespace);
       final buffer = StringBuffer();
       for (final p in paragraphs) {
-        final textElements = p.findAllElements('w:t');
-        final line = textElements.map((e) => e.innerText).join('');
+        final line = _paragraphText(p, namespace);
         if (line.isNotEmpty) buffer.writeln(line);
       }
       extracted = buffer.toString();

@@ -10,6 +10,11 @@ import 'base_converter.dart';
 import 'raster_encoding.dart';
 
 class ImageConverter extends BaseConverter {
+  static String? get webpEncoder =>
+      Platform.environment['CONVERTO_DISABLE_HELPERS'] == '1'
+      ? null
+      : LocalProcess.find('cwebp');
+
   @override
   String get name => 'Image Processing Engine';
 
@@ -150,6 +155,10 @@ class ImageConverter extends BaseConverter {
           decoded.addFrame(page);
         }
       }
+    } else if (decoder is img.WebPDecoder &&
+        webpInfo != null &&
+        !webpInfo.hasAnimation) {
+      decoded = await _decodeStillWebp(sourceFile, bytes, decoder);
     } else {
       decoded = decoder?.decode(bytes);
     }
@@ -281,9 +290,7 @@ class ImageConverter extends BaseConverter {
       return pdfFile;
     }
     if (cleanTarget == 'webp') {
-      final codec = Platform.environment['CONVERTO_DISABLE_HELPERS'] == '1'
-          ? null
-          : LocalProcess.find('cwebp');
+      final codec = webpEncoder;
       if (codec == null) {
         if (retainIfLarger) {
           return save(
@@ -384,6 +391,40 @@ class ImageConverter extends BaseConverter {
     };
     onProgress?.call(0.9);
     return save(encoded);
+  }
+
+  Future<img.Image?> _decodeStillWebp(
+    File source,
+    List<int> bytes,
+    img.WebPDecoder decoder,
+  ) async {
+    try {
+      final decoded = decoder.decode(bytes);
+      if (decoded != null) return decoded;
+    } on RangeError {
+      // image 4.3 can overflow its row buffer for valid indexed lossless WebP.
+    } on img.ImageException {
+      // Let the reference decoder distinguish unsupported and invalid inputs.
+    }
+    final codec = Platform.environment['CONVERTO_DISABLE_HELPERS'] == '1'
+        ? null
+        : LocalProcess.find('dwebp');
+    if (codec == null) {
+      throw UnsupportedError('This WebP needs the local dwebp decoder.');
+    }
+    final temp = await Directory.systemTemp.createTemp('converto-webp-decode-');
+    try {
+      final output = File('${temp.path}/decoded.png');
+      await LocalProcess.run(codec, [
+        '-quiet',
+        '-o',
+        output.path,
+        source.absolute.path,
+      ]);
+      return img.decodePng(await output.readAsBytes());
+    } finally {
+      await temp.delete(recursive: true);
+    }
   }
 
   img.Image _applyTransformations(img.Image src, ImageEditOptions options) {

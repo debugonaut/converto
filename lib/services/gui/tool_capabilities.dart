@@ -1,17 +1,20 @@
 import 'dart:io';
 import '../../core/platform/platform_detector.dart';
 import '../../models/gui/tool_definition.dart';
+import '../converters/document_converter.dart';
+import '../converters/image_converter.dart';
 import '../pdf/pdf_engine.dart';
 
 /// Availability policy shared by the form and its independent worker.
 class ToolCapabilities {
-  final bool mobile, libreOffice, webp, tesseract;
+  final bool mobile, libreOffice, webp, tesseract, imageWebp;
   const ToolCapabilities({
     required this.mobile,
     required this.libreOffice,
     required this.webp,
     required this.tesseract,
-  });
+    bool? imageWebp,
+  }) : imageWebp = imageWebp ?? webp;
   static Future<ToolCapabilities> detect({bool? mobile}) async {
     final isMobile = mobile ?? (Platform.isAndroid || Platform.isIOS);
     if (isMobile)
@@ -26,9 +29,22 @@ class ToolCapabilities {
       mobile: false,
       libreOffice: platform.hasLibreOfficeCLI,
       webp: await PdfEngine.hasWebpEncoder(),
+      imageWebp: ImageConverter.webpEncoder != null,
       tesseract: await PdfEngine.tesseractVersion() != null,
     );
   }
+
+  String? convertNotice(
+    ToolId tool,
+    Iterable<String> extensions,
+    String? target,
+  ) =>
+      tool == ToolId.convert &&
+          !libreOffice &&
+          target == 'pdf' &&
+          extensions.contains('docx')
+      ? DocumentConverter.docxFallbackNotice
+      : null;
 
   String? check(
     ToolId tool,
@@ -65,7 +81,11 @@ class ToolCapabilities {
         ((int.tryParse('${options['degrees'] ?? 0}') ?? 0) % 360 == 0) &&
         options['flipHorizontal'] != true &&
         options['flipVertical'] != true;
-    if (target == 'webp' && !webp && !canKeepWebp)
+    final canEncodeWebp =
+        tool == ToolId.pdfImages || extensions.every((ext) => ext == 'pdf')
+        ? webp
+        : imageWebp;
+    if (target == 'webp' && !canEncodeWebp && !canKeepWebp)
       return 'WebP output needs a local encoder, which is ${mobile ? 'not bundled on mobile' : 'not installed'}. Choose PNG or JPG.';
     if (!libreOffice) {
       for (final ext in extensions) {

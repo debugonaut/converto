@@ -219,7 +219,7 @@ The core bundle handles the built-in paths listed under [Supported formats](#sup
 | Helper | Adds | Discovery |
 |---|---|---|
 | [LibreOffice](https://www.libreoffice.org/download/) | Legacy DOC/XLS/PPT, ODP, RTF, ODT-to-PDF, and original DOCX/PPTX rendering | Standard macOS/Windows installation paths or `soffice` on `PATH` |
-| [WebP utilities](https://developers.google.com/speed/webp/docs/precompiled) | Genuine WebP encoding (PDF pages and images) | `cwebp`, or ImageMagick built with WebP support, on `PATH` |
+| [WebP utilities](https://developers.google.com/speed/webp/docs/precompiled) | WebP output and fallback decoding for some lossless images | `cwebp` and `dwebp` on `PATH`. PDF page encoding also accepts ImageMagick with WebP support. |
 | [Tesseract OCR](https://tesseract-ocr.github.io/) | Text extraction and searchable PDFs for scanned PDFs | `tesseract` on `PATH`; language data installed separately |
 | Suitable local fonts | Characters and shaping beyond the built-in Western PDF font | Installed fonts available to LibreOffice |
 
@@ -251,6 +251,7 @@ converto
 converto convert "photo.jpg" --to pdf --output photo.pdf
 converto convert "report.docx" --to pdf --output report.pdf
 converto convert "budget.xlsx" --to csv --output budget.csv
+converto convert first.jpg second.png --to pdf --separate --output pages/
 
 # Merge PDFs and images in the specified order.
 converto merge first.pdf photo.png last.pdf --output combined.pdf
@@ -280,6 +281,7 @@ The parser accepts quoted paths, macOS shell escapes, Windows drive/UNC paths an
 
 ```text
 /convert "report notes.txt" --to pdf --output report.pdf
+/convert "first photo.jpg" "second photo.png" --to pdf --separate --output pages/
 /merge "first report.pdf" "photo.png" --output combined.pdf
 /scan-pdf "first report.pdf" "photo.png" --mode black-and-white --threshold 65 -o scanned.pdf
 /pdf2img "report.pdf" --to png --dpi 150 --output pages/
@@ -335,6 +337,8 @@ Use slash names inside the interactive shell. Use the argv name after `converto`
 | `/clear` | — | Clear and redraw the terminal header |
 | `/exit` | — | End the interactive session |
 
+Multiple images converted to PDF become one PDF by default. Use `--separate` to save a PDF for each input and give `--output` a directory. Word conversion uses LibreOffice when installed. The built-in DOCX conversion covers text, basic tables, and explicit page breaks.
+
 `merge` and `/merge` combine PDFs and images in the order supplied. Both default to `merged.pdf` in the Converto output folder and add a numbered suffix if the name is occupied. Use `-o` to choose a destination separate from the inputs.
 
 Use `converto compress input.pdf --level ebook --output smaller.pdf` or `/compress input.pdf ebook -o smaller.pdf` in the interactive shell. Both commands report before and after file sizes and explain when they save the original. Use `lossless` to keep image pixels intact. Signed, tagged, and readable encrypted PDFs keep their original bytes.
@@ -347,7 +351,7 @@ These are the format families supported by the local engines. The original **114
 
 | Source extensions | Tested conversion targets | Behavior and requirements |
 |---|---|---|
-| JPG, JPEG, PNG, WebP, BMP, GIF, TIFF, TIF, ICO | PDF, PNG, JPG, JPEG, WebP, BMP, TIFF, GIF, ICO | 81 pairs. WebP decoding is built in; encoding needs `cwebp`. GIF frames and TIFF pages are retained when converting to PDF. ICO entries are alternative resolutions of one icon. |
+| JPG, JPEG, PNG, WebP, BMP, GIF, TIFF, TIF, ICO | PDF, PNG, JPG, JPEG, WebP, BMP, TIFF, GIF, ICO | 81 pairs. WebP decoding is built in with `dwebp` as a fallback for some lossless inputs. Encoding needs `cwebp`. GIF frames and TIFF pages are retained when converting to PDF. ICO entries are alternative resolutions of one icon. |
 | DOCX, DOC, ODT, RTF, TXT | PDF, TXT | 10 pairs. DOC/RTF and ODT-to-PDF need LibreOffice. DOCX has a disclosed text/table fallback. |
 | XLSX, XLS, CSV | PDF, CSV | 6 pairs. XLS needs LibreOffice. PDF includes every XLSX worksheet; CSV exports the first and reports that choice. |
 | PPTX, PPT, ODP | PDF, PNG, JPG | 9 pairs. PPT/ODP need LibreOffice. PPTX has a disclosed text fallback. Image conversion exports the first slide. |
