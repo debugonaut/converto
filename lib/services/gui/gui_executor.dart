@@ -382,13 +382,14 @@ class GuiExecutor {
                 }
                 // In the GUI, PDF image conversion always exports every page.
                 if (FileUtils.getExtension(source.path) == 'pdf' &&
-                    ['png', 'jpg', 'jpeg'].contains(target)) {
+                    ['png', 'jpg', 'jpeg', 'webp'].contains(target)) {
                   generated.addAll(
                     await PdfEngine.renderPages(
                       sourceFile: source,
                       targetFormat: target,
                       outputDirectory: folder.path,
                       onProgress: progress,
+                      checkpoint: checkpoint,
                     ),
                   );
                 } else if (request.tool == ToolId.convert &&
@@ -433,6 +434,9 @@ class GuiExecutor {
                     await PdfExtendedTools.extractImages(
                       sourceFile: source,
                       outputDirectory: folder.path,
+                      password: text('password').isEmpty
+                          ? null
+                          : text('password'),
                       onProgress: progress,
                       checkpoint: checkpoint,
                     ),
@@ -443,8 +447,12 @@ class GuiExecutor {
                       sourceFile: source,
                       targetFormat: target,
                       dpi: integer('dpi', 150, min: 1),
+                      password: text('password').isEmpty
+                          ? null
+                          : text('password'),
                       outputDirectory: folder.path,
                       onProgress: progress,
+                      checkpoint: checkpoint,
                     ),
                   );
                 }

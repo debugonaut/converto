@@ -140,6 +140,36 @@ Uint8List encodeJpeg(
   return result.takeBytes();
 }
 
+/// Updates the physical resolution without decoding or changing the pixels.
+Uint8List setPngDpi(Uint8List bytes, int dpi) {
+  const phys = 0x70485973;
+  const afterHeader = 33;
+  final pixelsPerMeter = (dpi / 0.0254).round();
+  final chunk = Uint8List(21);
+  final header = ByteData.sublistView(chunk)
+    ..setUint32(0, 9)
+    ..setUint32(4, phys)
+    ..setUint32(8, pixelsPerMeter)
+    ..setUint32(12, pixelsPerMeter)
+    ..setUint8(16, 1);
+  header.setUint32(17, getCrc32(Uint8List.sublistView(chunk, 4, 17)));
+  final data = ByteData.sublistView(bytes);
+  final result = BytesBuilder(copy: false)
+    ..add(Uint8List.sublistView(bytes, 0, afterHeader))
+    ..add(chunk);
+  for (var start = afterHeader; start + 12 <= bytes.length;) {
+    final end = start + 12 + data.getUint32(start);
+    final type = data.getUint32(start + 4);
+    if (type == 0x49444154) {
+      result.add(Uint8List.sublistView(bytes, start));
+      return result.takeBytes();
+    }
+    if (type != phys) result.add(Uint8List.sublistView(bytes, start, end));
+    start = end;
+  }
+  throw const FormatException('Incomplete rendered PNG.');
+}
+
 /// Compress the existing filtered PNG rows, keeping the ancillary and animation
 /// chunks verbatim. The caller has already validated the decoded image.
 Uint8List compressPng(Uint8List bytes) {

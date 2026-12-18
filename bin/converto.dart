@@ -1178,8 +1178,7 @@ class PdfToImageCommand extends Command {
   @override
   final name = 'pdf2img';
   @override
-  final description =
-      'Rasterize PDF pages into high-DPI images (PNG/JPG/WebP).';
+  final description = 'Render PDF pages or extract embedded images.';
 
   PdfToImageCommand() {
     argParser
@@ -1187,69 +1186,45 @@ class PdfToImageCommand extends Command {
         'to',
         abbr: 't',
         defaultsTo: 'png',
-        help: 'Output format (png, jpg, or webp)',
+        help: 'Page format (png, jpg, or webp)',
       )
       ..addOption('dpi', defaultsTo: '150', help: 'Rendering DPI resolution')
+      ..addFlag(
+        'extract',
+        negatable: false,
+        help: 'Extract embedded images in their supported encoding',
+      )
+      ..addOption('password', help: 'Password for an encrypted PDF')
       ..addOption(
         'output',
         abbr: 'o',
-        help: 'Output directory, or a .png/.jpg/.webp path for page 1',
+        help: 'Output directory, or an image path for rendered page 1',
       );
   }
 
   @override
   Future<void> run() async {
-    final rest = argResults!.rest;
-    if (rest.isEmpty) {
-      throw UsageException('Please provide a PDF file path.', usage);
+    final args = argResults!;
+    if (args.rest.length != 1) {
+      throw UsageException('Provide exactly one PDF file path.', usage);
     }
-
-    final sourceFile = File(InteractiveShell.sanitizeToken(rest.first));
-    if (!sourceFile.existsSync()) {
-      TerminalUI.error('File not found at ${sourceFile.path}');
-      exit(1);
+    final extract = args.flag('extract');
+    if (extract && (args.wasParsed('dpi') || args.wasParsed('to'))) {
+      throw UsageException(
+        'DPI and format only apply to rendered pages.',
+        usage,
+      );
     }
-
-    final targetFormat = argResults!['to'] as String;
-    final dpi = int.parse(argResults!['dpi'] as String? ?? '150');
-    final outputPath = argResults!['output'] as String?;
-    final outputExt = outputPath == null
-        ? ''
-        : FileUtils.getExtension(outputPath);
-    final explicitFile =
-        outputPath != null &&
-        !Directory(outputPath).existsSync() &&
-        ['png', 'jpg', 'jpeg', 'webp'].contains(outputExt);
-
-    TerminalUI.step(
-      'Rasterizing ${sourceFile.path} to .$targetFormat ($dpi DPI) ...',
+    final dpi = int.tryParse(args.option('dpi')!);
+    if (dpi == null) throw UsageException('DPI must be an integer.', usage);
+    await InteractiveShell.executePdfToImages(
+      _requirePdf(args.rest.single),
+      args.option('to')!,
+      dpi: dpi,
+      extract: extract,
+      password: args.option('password'),
+      outputPath: args.option('output'),
     );
-    final stopwatch = Stopwatch()..start();
-
-    try {
-      final results = await PdfEngine.renderPages(
-        sourceFile: sourceFile,
-        targetFormat: targetFormat,
-        dpi: dpi,
-        outputDirectory: explicitFile
-            ? File(outputPath).parent.path
-            : outputPath,
-        firstPageOutputPath: explicitFile ? outputPath : null,
-        onProgress: _printProgress,
-      );
-
-      stopwatch.stop();
-      TerminalUI.success(
-        'Exported ${results.length} page${results.length == 1 ? '' : 's'}!',
-        elapsedMs: stopwatch.elapsedMilliseconds,
-      );
-      _printSaved(results);
-    } catch (e) {
-      TerminalUI.error(
-        'PDF rasterization failed: ${PdfEngine.errorMessage(e)}',
-      );
-      exit(1);
-    }
   }
 }
 

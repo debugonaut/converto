@@ -43,7 +43,7 @@ const List<SlashCommandItem> convertoCommands = [
   SlashCommandItem(
     command: '/pdf2img',
     args: '<pdf> [fmt] [dpi]',
-    desc: 'Export every PDF page',
+    desc: 'Render pages or extract embedded images',
     requiresArgs: true,
     group: CommandGroup.convert,
   ),

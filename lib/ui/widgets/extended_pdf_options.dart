@@ -177,9 +177,10 @@ class ExtendedPdfOptions extends StatelessWidget {
           'pages': 'Render PDF pages',
           'extract': 'Extract embedded images',
         }, 'pages'),
+        field('password', 'PDF password (if encrypted)', secret: true),
         if (value('imageMode', 'pages') == 'extract')
           note(
-            'Exports embedded image objects in their original supported encoding. These may differ from the displayed page, especially with masks or transforms. Text and vector-only PDFs contain no extractable images.',
+            'Keeps embedded JPEGs and saves supported decoded images as PNG. Use rendered pages to preserve the appearance of masks and transforms.',
           ),
       ],
       if (tool == ToolId.watermark) ...[

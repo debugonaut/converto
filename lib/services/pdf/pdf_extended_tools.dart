@@ -4,6 +4,7 @@ import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:pdf_manipulator/io.dart';
 import 'package:pdf_manipulator/pdf_manipulator.dart';
+import '../../core/utils/file_utils.dart';
 import '../../models/pdf_layout_options.dart';
 import '../storage_service.dart';
 import 'pdf_engine.dart';
@@ -220,14 +221,17 @@ class PdfExtendedTools {
 
   static Future<List<File>> extractImages({
     required File sourceFile,
-    required String outputDirectory,
+    String? outputDirectory,
+    String? password,
     void Function(double)? onProgress,
     Future<void> Function()? checkpoint,
   }) async {
     final pdf = Pdf(), outputs = <File>[];
-    await Directory(outputDirectory).create(recursive: true);
+    final directory = outputDirectory == null
+        ? await StorageService().getOutputDirectory()
+        : await Directory(outputDirectory).create(recursive: true);
     try {
-      final doc = await pdf.open(FileSource(sourceFile));
+      final doc = await pdf.open(FileSource(sourceFile), password: password);
       try {
         for (var page = 0; page < doc.pageCount; page++) {
           await checkpoint?.call();
@@ -236,35 +240,22 @@ class PdfExtendedTools {
             pages: PdfPages.single(page),
           )) {
             await checkpoint?.call();
-            final decoded = img.decodeImage(image.data);
-            if (decoded == null)
-              throw ArgumentError(
-                'An embedded image uses an unsupported encoding. Export rendered pages instead.',
-              );
-            final bytes = image.data;
-            final ext = bytes.length > 2 && bytes[0] == 255 && bytes[1] == 216
-                ? 'jpg'
-                : bytes.length > 8 && bytes[0] == 137 && bytes[1] == 80
-                ? 'png'
-                : null;
-            if (ext == null)
-              throw ArgumentError(
-                'An embedded image cannot be exported with its original encoding. Export rendered pages instead.',
-              );
+            final (bytes, ext) = _encodeExtractedImage(image);
             final file = File(
-              p.join(
-                outputDirectory,
+              FileUtils.getUniqueFilePath(
+                directory.path,
                 'page_${(page + 1).toString().padLeft(4, '0')}_image_${(++index).toString().padLeft(3, '0')}.$ext',
               ),
             );
-            await file.writeAsBytes(bytes, flush: true);
             outputs.add(file);
+            file.writeAsBytesSync(bytes, flush: true);
           }
           onProgress?.call((page + 1) / doc.pageCount);
         }
       } finally {
         await doc.dispose();
       }
+      await checkpoint?.call();
       if (outputs.isEmpty)
         throw ArgumentError(
           'No embedded images were found. Use rendered pages for text or vector PDFs.',
@@ -278,6 +269,38 @@ class PdfExtendedTools {
     } finally {
       await pdf.dispose();
     }
+  }
+
+  static (List<int>, String) _encodeExtractedImage(PdfImage image) {
+    if (image.format == 'jpeg' && img.decodeJpg(image.data) != null) {
+      return (image.data, 'jpg');
+    }
+    if (image.format == 'png' && img.decodePng(image.data) != null) {
+      return (image.data, 'png');
+    }
+    final channels = switch (image.colorSpace) {
+      'DeviceGray' => 1,
+      'DeviceRGB' || 'Indexed' => 3,
+      _ => 0,
+    };
+    if (image.format == 'raw' &&
+        image.bitsPerComponent == 8 &&
+        channels > 0 &&
+        image.width > 0 &&
+        image.height > 0 &&
+        image.width * image.height * channels == image.data.length) {
+      final pixels = img.Image.fromBytes(
+        width: image.width,
+        height: image.height,
+        bytes: image.data.buffer,
+        bytesOffset: image.data.offsetInBytes,
+        numChannels: channels,
+      );
+      return (img.encodePng(pixels), 'png');
+    }
+    throw ArgumentError(
+      'An embedded image uses unsupported color or encoding. Export rendered pages instead.',
+    );
   }
 
   static Future<File> imageWatermark({
