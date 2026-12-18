@@ -2194,44 +2194,39 @@ class InteractiveShell {
     final revealLabel = Platform.isMacOS
         ? 'Reveal in Finder'
         : (Platform.isWindows ? 'Reveal in Explorer' : 'Reveal in folder');
+    final raw = TerminalMode.tryRaw();
+    final continueLabel = raw == null
+        ? '[Enter] Continue (press Enter after a choice)'
+        : '[Enter] Continue';
 
-    if (dir != null) {
-      stdout.write(
-        '  ${TerminalUI.style("[r] $revealLabel", TerminalUI.brightAmber + TerminalUI.bold)}'
-        '  ${TerminalUI.style("·", TerminalUI.darkGray)}'
-        '  ${TerminalUI.style("[Enter] Continue", TerminalUI.gray)} › ',
-      );
-    } else if (fileList != null) {
-      stdout.write(
-        '  ${TerminalUI.style("[o] Open first file", TerminalUI.brightCyan + TerminalUI.bold)}'
-        '  ${TerminalUI.style("·", TerminalUI.darkGray)}'
-        '  ${TerminalUI.style("[r] $revealLabel", TerminalUI.brightAmber + TerminalUI.bold)}'
-        '  ${TerminalUI.style("·", TerminalUI.darkGray)}'
-        '  ${TerminalUI.style("[Enter] Continue", TerminalUI.gray)} › ',
-      );
-    } else if (singleFile != null) {
-      stdout.write(
-        '  ${TerminalUI.style("[o] Open file", TerminalUI.brightCyan + TerminalUI.bold)}'
-        '  ${TerminalUI.style("·", TerminalUI.darkGray)}'
-        '  ${TerminalUI.style("[r] $revealLabel", TerminalUI.brightAmber + TerminalUI.bold)}'
-        '  ${TerminalUI.style("·", TerminalUI.darkGray)}'
-        '  ${TerminalUI.style("[Enter] Continue", TerminalUI.gray)} › ',
-      );
-    }
-
-    final previousLineMode = stdin.lineMode;
-    final previousEchoMode = stdin.echoMode;
     try {
-      stdin.lineMode = false;
-      stdin.echoMode = false;
-
+      final openLabel = dir != null
+          ? null
+          : fileList != null
+          ? '[o] Open first file'
+          : '[o] Open file';
+      final separator = TerminalUI.style('·', TerminalUI.darkGray);
+      final actions = [
+        if (openLabel != null)
+          TerminalUI.style(openLabel, TerminalUI.brightCyan + TerminalUI.bold),
+        TerminalUI.style(
+          '[r] $revealLabel',
+          TerminalUI.brightAmber + TerminalUI.bold,
+        ),
+        TerminalUI.style(continueLabel, TerminalUI.gray),
+      ];
+      stdout.write('  ${actions.join('  $separator  ')} › ');
       final byte = await SlashPrompt.readByte();
       if (![10, 13, 111, 79, 114, 82].contains(byte)) {
         // A new drop/command belongs to the next prompt. Never eat its first byte.
         SlashPrompt.pushBack(byte);
       }
       // Clear prompt line
-      stdout.write('\r\x1B[2K');
+      if (stdout.supportsAnsiEscapes) {
+        stdout.write('\r\x1B[2K');
+      } else {
+        stdout.writeln();
+      }
 
       if (dir != null) {
         if (byte == 114 || byte == 82 || byte == 111 || byte == 79) {
@@ -2279,13 +2274,8 @@ class InteractiveShell {
           }
         }
       }
-    } catch (_) {
-      // Graceful fallback if terminal doesn't support raw mode
     } finally {
-      try {
-        stdin.lineMode = previousLineMode;
-        stdin.echoMode = previousEchoMode;
-      } catch (_) {}
+      raw?.restore();
     }
   }
 

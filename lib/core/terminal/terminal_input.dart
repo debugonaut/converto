@@ -4,6 +4,41 @@ import 'dart:io';
 
 class TerminalInterrupted implements Exception {}
 
+/// Some terminals expose stdin as a terminal but reject mode changes.
+class TerminalMode {
+  const TerminalMode._(this._lineMode, this._echoMode);
+
+  final bool _lineMode;
+  final bool _echoMode;
+
+  static TerminalMode? tryRaw() {
+    TerminalMode? original;
+    try {
+      original = TerminalMode._(stdin.lineMode, stdin.echoMode);
+      stdin.lineMode = false;
+      stdin.echoMode = false;
+      return original;
+    } on StdinException {
+      original?.restore();
+      return null;
+    }
+  }
+
+  void restore() {
+    // Restore both settings even if this console rejects one of them.
+    try {
+      stdin.lineMode = _lineMode;
+    } on StdinException {
+      // The terminal may have disconnected.
+    }
+    try {
+      stdin.echoMode = _echoMode;
+    } on StdinException {
+      // The terminal may have disconnected.
+    }
+  }
+}
+
 /// One stdin subscription shared by menus, raw editing and password prompts.
 /// Async reads allow OS interrupts to run while the terminal is waiting.
 class TerminalInput {
