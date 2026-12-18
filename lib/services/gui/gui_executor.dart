@@ -580,14 +580,17 @@ class GuiExecutor {
                   ),
                 );
               case ToolId.compress:
-                generated.add(
-                  await PdfEngine.compress(
-                    sourceFile: source,
-                    level: text('level', 'ebook'),
-                    outputPath: destination(),
-                    onProgress: progress,
-                  ),
+                final compression = await PdfEngine.compressWithReport(
+                  sourceFile: source,
+                  level: text('level', 'ebook'),
+                  outputPath: destination(),
+                  onProgress: progress,
+                  checkpoint: checkpoint,
                 );
+                generated.add(compression.file);
+                if (compression.originalReason case final reason?) {
+                  details.add('${p.basename(source.path)} · $reason');
+                }
               case ToolId.protect:
                 if (text('password').isEmpty)
                   throw ArgumentError('Enter a password.');

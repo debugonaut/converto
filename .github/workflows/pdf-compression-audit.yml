@@ -1,0 +1,63 @@
+name: PDF compression audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/image-compression-audit]
+    paths:
+      - '.github/workflows/pdf-compression-audit.yml'
+      - 'lib/services/pdf/**'
+      - 'tool/audit_pdf_compression*'
+      - 'test/widget/pdf_compression_test.dart'
+  pull_request:
+    paths:
+      - '.github/workflows/pdf-compression-audit.yml'
+      - 'lib/services/pdf/**'
+      - 'lib/services/gui/gui_executor.dart'
+      - 'lib/core/terminal/**'
+      - 'bin/converto.dart'
+      - 'tool/audit_pdf_compression*'
+      - 'test/widget/pdf_compression_test.dart'
+      - 'pubspec.lock'
+
+permissions:
+  contents: read
+
+jobs:
+  pdf-compression:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: flutter pub get
+      - run: python -m pip install -r tool/audit-requirements.txt
+      - if: runner.os == 'Windows'
+        run: python -m pip install "pywinpty>=2,<4"
+      - name: Build a local terminal test binary
+        run: dart build cli --target bin/converto.dart --output build/audit/pdf-cli --verbosity warning
+      - run: flutter test --no-pub test/widget/pdf_compression_test.dart
+      - name: Verify the desktop worker and terminal
+        shell: bash
+        run: |
+          cli=build/audit/pdf-cli/bundle/bin/converto
+          if [[ "$RUNNER_OS" == Windows ]]; then cli="$cli.exe"; fi
+          python tool/audit_pdf_compression.py --strict --binary "$cli"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pdf-compression-results-${{ matrix.os }}
+          path: build/audit/pdf-compression/run-*/results.json

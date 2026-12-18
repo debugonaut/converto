@@ -12,6 +12,7 @@ import '../../models/pdf_layout_options.dart';
 import '../storage_service.dart';
 import 'page_number_bridge.dart';
 import 'pdf_extended_tools.dart';
+import 'pdf_rewrite_inspection.dart';
 
 /// One bundled, entirely local PDF engine for the operations the old
 /// converter could not do on its own.
@@ -863,44 +864,240 @@ class PdfEngine {
     return parts;
   }
 
+  /// The file-only API remains available to existing engine callers.
   static Future<File> compress({
     required File sourceFile,
     String level = 'ebook',
     String? outputPath,
     void Function(double progress)? onProgress,
+  }) async => (await compressWithReport(
+    sourceFile: sourceFile,
+    level: level,
+    outputPath: outputPath,
+    onProgress: onProgress,
+  )).file;
+
+  static Future<PdfCompressionResult> compressWithReport({
+    required File sourceFile,
+    String level = 'ebook',
+    String? outputPath,
+    void Function(double progress)? onProgress,
+    Future<void> Function()? checkpoint,
   }) async {
-    final policy = switch (level.toLowerCase()) {
-      'screen' => PdfImagePolicy.screen,
-      'ebook' => PdfImagePolicy.ebook,
+    final policy = switch (level.trim().toLowerCase()) {
+      'screen' => const PdfImagePolicy(
+        colorPpi: 100,
+        grayPpi: 120,
+        monoPpi: 300,
+        jpegQuality: 72,
+      ),
+      'ebook' => const PdfImagePolicy(
+        colorPpi: 170,
+        grayPpi: 180,
+        monoPpi: 300,
+        jpegQuality: 84,
+        chromaSubsampling: PdfChromaSubsampling.full,
+      ),
       'print' => PdfImagePolicy.print,
       'lossless' => PdfImagePolicy.lossless,
       _ => throw ArgumentError(
         'Compression level must be screen, ebook, print, or lossless.',
       ),
     };
-
-    final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
+    final originalSize = await sourceFile.length();
     final output = await StorageService().resolveOutputFile(
-      originalName: '${base}_compressed',
+      originalName:
+          '${FileUtils.getBaseNameWithoutExtension(sourceFile.path)}_compressed',
       targetExtension: 'pdf',
       explicitDestinationPath: outputPath,
     );
+    if (await output.exists() &&
+        await FileSystemEntity.identical(sourceFile.path, output.path)) {
+      throw ArgumentError(
+        'Choose a different output path to protect the input PDF.',
+      );
+    }
 
-    onProgress?.call(0.2);
-    await StorageService.writeAtomically(output, (temp) async {
-      final sink = await FileSink.create(temp);
-      try {
-        await _instance.compress(FileSource(sourceFile), sink, images: policy);
-      } finally {
-        await sink.close();
+    onProgress?.call(0.1);
+    await checkpoint?.call();
+    final pdf = _instance;
+    final source = FileSource(sourceFile);
+    final PdfDoc input;
+    try {
+      input = await pdf.open(source);
+    } on PdfPasswordRequired {
+      throw ArgumentError(
+        'This PDF is locked. Open an unlocked copy before compressing.',
+      );
+    }
+    String? reason;
+    try {
+      if (input.pageCount < 1) {
+        throw const FormatException('This PDF has no readable pages.');
       }
-      // Optimizing must never make a file larger, including tiny vector PDFs.
-      if (await temp.length() >= await sourceFile.length()) {
-        await sourceFile.copy(temp.path);
+      if (input.isEncrypted || input.requiresPassword) {
+        reason =
+            'Saved the original to preserve its encryption and access permissions.';
+      } else if (input.isTagged) {
+        reason = 'Saved the original to preserve its accessibility tags.';
+      } else if ((await input.signatures).isNotEmpty ||
+          (await input.formFields).any(
+            (field) => field.type == PdfFormFieldType.signature,
+          )) {
+        reason =
+            'Saved the original to preserve its digital signatures or signature fields.';
+      } else if (await input.xfa != null) {
+        reason = 'Saved the original to preserve its dynamic form.';
       }
-    });
-    onProgress?.call(1.0);
-    return output;
+
+      await StorageService.writeAtomically(output, (temp) async {
+        if (reason == null) {
+          Future<bool> writeCandidate({required bool reduceImages}) async {
+            final editor = await pdf.edit(source);
+            try {
+              if (reduceImages) {
+                final report = await editor.reduceImages(policy);
+                // The pinned image reducer can change CMYK appearance even
+                // with RGB conversion disabled. Keep those streams intact.
+                if (report.images.any(
+                  (image) =>
+                      image.color == PdfImageColor.cmyk &&
+                      image.action != PdfImageAction.kept,
+                ))
+                  return false;
+              }
+              onProgress?.call(0.55);
+              await checkpoint?.call();
+              final sink = await FileSink.create(temp);
+              try {
+                await editor.save(
+                  sink,
+                  options: const PdfSaveOptions.fullRewrite(),
+                );
+              } finally {
+                await sink.close();
+              }
+              return true;
+            } finally {
+              await editor.dispose();
+            }
+          }
+
+          if (!await writeCandidate(reduceImages: true)) {
+            await checkpoint?.call();
+            await writeCandidate(reduceImages: false);
+          }
+          onProgress?.call(0.75);
+          await checkpoint?.call();
+          if (await temp.length() < originalSize) {
+            try {
+              if (await PdfRewriteInspection.preserveCompressionMetadata(
+                sourceFile,
+                temp,
+              )) {
+                reason =
+                    'Saved the original to preserve its PDF output intents.';
+              } else {
+                final checked = await pdf.open(FileSource(temp));
+                try {
+                  if (!await _preservesCompressionContent(input, checked)) {
+                    reason =
+                        'Saved the original because the smaller copy changed document content.';
+                  }
+                } finally {
+                  await checked.dispose();
+                }
+              }
+            } catch (_) {
+              reason =
+                  'Saved the original because the smaller copy could not be verified.';
+            }
+          }
+          if (await temp.length() >= originalSize) {
+            reason ??=
+                'Saved the original because compression did not reduce its size.';
+          }
+        }
+        if (reason != null) await sourceFile.copy(temp.path);
+        await checkpoint?.call();
+      });
+    } finally {
+      await input.dispose();
+    }
+    final result = PdfCompressionResult(
+      file: output,
+      inputBytes: originalSize,
+      outputBytes: await output.length(),
+      originalReason: reason,
+    );
+    onProgress?.call(1);
+    return result;
+  }
+
+  static Future<bool> _preservesCompressionContent(
+    PdfDoc source,
+    PdfDoc output,
+  ) async {
+    if (source.pageCount != output.pageCount ||
+        source.title != output.title ||
+        source.author != output.author ||
+        source.subject != output.subject ||
+        source.keywords != output.keywords ||
+        source.isTagged != output.isTagged ||
+        source.isEncrypted != output.isEncrypted) {
+      return false;
+    }
+    for (final (index, page) in source.pages.indexed) {
+      final actual = output.pages[index];
+      if (page.width != actual.width ||
+          page.height != actual.height ||
+          page.rotation != actual.rotation ||
+          page.label != actual.label) {
+        return false;
+      }
+    }
+    if (await source.extract(
+          pages: const PdfPages.all(),
+          format: PdfExtractionFormat.plainText,
+        ) !=
+        await output.extract(
+          pages: const PdfPages.all(),
+          format: PdfExtractionFormat.plainText,
+        )) {
+      return false;
+    }
+    final sourceFields = await source.formFields;
+    final outputFields = {
+      for (final field in await output.formFields) field.name: field,
+    };
+    Object? fieldValue(PdfFormFieldValue value) => switch (value) {
+      PdfTextValue(:final text) => text,
+      PdfCheckedValue(:final checked) => checked,
+      PdfChoiceValue(:final choice) => choice,
+      PdfMultiChoiceValue(:final choices) => jsonEncode(choices),
+      PdfNoValue() => null,
+    };
+    if (sourceFields.length != outputFields.length ||
+        sourceFields.any((field) {
+          final actual = outputFields[field.name];
+          return actual == null ||
+              field.type != actual.type ||
+              fieldValue(field.value) != fieldValue(actual.value) ||
+              field.readOnly != actual.readOnly ||
+              field.required != actual.required;
+        })) {
+      return false;
+    }
+    final attachments = {
+      for (final item in await output.attachments) item.name: item.size,
+    };
+    final originalAttachments = await source.attachments;
+    return originalAttachments.length == attachments.length &&
+        originalAttachments.every(
+          (item) =>
+              attachments.containsKey(item.name) &&
+              attachments[item.name] == item.size,
+        );
   }
 
   /// Crops every page by the given margins, in points.
@@ -2049,6 +2246,28 @@ class _WordDiff {
   final List<String> added;
   final List<String> removed;
   final bool truncated;
+}
+
+class PdfCompressionResult {
+  const PdfCompressionResult({
+    required this.file,
+    required this.inputBytes,
+    required this.outputBytes,
+    this.originalReason,
+  });
+
+  final File file;
+  final int inputBytes;
+  final int outputBytes;
+  final String? originalReason;
+
+  String get summary {
+    final sizes =
+        '${FileUtils.formatBytes(inputBytes)} → ${FileUtils.formatBytes(outputBytes)}';
+    if (originalReason case final reason?) return '$reason ($sizes)';
+    final saved = (inputBytes - outputBytes) * 100 / inputBytes;
+    return 'Compressed ${saved.toStringAsFixed(1)}% ($sizes)';
+  }
 }
 
 class PdfCompareResult {

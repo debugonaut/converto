@@ -703,15 +703,24 @@ class InteractiveShell {
       '(screen, ebook, print, lossless; default ebook): ',
     );
     final level = (await SlashPrompt.readPlainLine())?.trim() ?? '';
+    return _compressPdf(file, level.isEmpty ? 'ebook' : level);
+  }
+
+  static Future<bool> _compressPdf(
+    File file,
+    String level, {
+    String? outputPath,
+  }) async {
     try {
-      final result = await PdfEngine.compress(
+      final result = await PdfEngine.compressWithReport(
         sourceFile: file,
-        level: level.isEmpty ? 'ebook' : level,
+        level: level,
+        outputPath: outputPath,
         onProgress: (p) =>
             TerminalUI.printProgressBar(p, label: 'Compressing PDF...'),
       );
-      TerminalUI.success('PDF compressed successfully!');
-      await _printSavedFiles([result]);
+      TerminalUI.success(result.summary);
+      await _printSavedFiles([result.file]);
       return true;
     } catch (e) {
       exitCode = 1;
@@ -1173,29 +1182,22 @@ class InteractiveShell {
       _tokenize(args),
       valueOptions: {'--level', '-l', '--output', '-o'},
     );
+    final flagLevel = _option(parsed, ['--level', '-l']);
+    if (parsed.positional.length > (flagLevel == null ? 2 : 1)) {
+      throw const FormatException(
+        'Use /compress <pdf> [level] [-o output.pdf].',
+      );
+    }
     final file = await _requirePdf(parsed.positional.firstOrNull, 'compress');
     if (file == null) return;
-
-    var level = _option(parsed, ['--level', '-l']);
-    if (level == null && parsed.positional.length >= 2) {
-      level = parsed.positional[1];
-    }
-    level ??= 'ebook';
-
-    try {
-      final result = await PdfEngine.compress(
-        sourceFile: file,
-        level: level,
-        outputPath: _option(parsed, ['--output', '-o']),
-        onProgress: (p) =>
-            TerminalUI.printProgressBar(p, label: 'Compressing PDF...'),
-      );
-      TerminalUI.success('PDF compressed successfully!');
-      await _printSavedFiles([result]);
-    } catch (e) {
-      exitCode = 1;
-      _pdfFailure('Compress', e);
-    }
+    final level =
+        flagLevel ??
+        (parsed.positional.length == 2 ? parsed.positional[1] : 'ebook');
+    await _compressPdf(
+      file,
+      level,
+      outputPath: _option(parsed, ['--output', '-o']),
+    );
   }
 
   static Future<void> _parseCropCommand(String args) async {

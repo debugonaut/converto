@@ -500,6 +500,17 @@ class CompressCommand extends _PdfToolCommand {
   final description = 'Shrink a PDF locally (screen, ebook, print, lossless).';
 
   @override
+  Future<void> run() async {
+    if (argResults!.rest.length > 1) {
+      throw UsageException(
+        'Provide one input PDF and use --output for the destination.',
+        usage,
+      );
+    }
+    await super.run();
+  }
+
+  @override
   void configure(ArgParser parser) {
     parser
       ..addOption(
@@ -513,20 +524,14 @@ class CompressCommand extends _PdfToolCommand {
 
   @override
   Future<String> execute(File source) async {
-    final result = await PdfEngine.compress(
+    final result = await PdfEngine.compressWithReport(
       sourceFile: source,
       level: argResults!['level'] as String,
       outputPath: argResults!['output'] as String?,
       onProgress: _printProgress,
     );
-    _printSaved([result]);
-    final before = source.lengthSync();
-    final after = result.lengthSync();
-    if (after >= before) {
-      return 'PDF optimized (no size reduction: ${FileUtils.formatBytes(before)} → ${FileUtils.formatBytes(after)})';
-    }
-    final saved = before > 0 ? ((before - after) / before * 100) : 0;
-    return 'Compressed ${saved.toStringAsFixed(1)}% (${FileUtils.formatBytes(before)} → ${FileUtils.formatBytes(after)})';
+    _printSaved([result.file]);
+    return result.summary;
   }
 }
 

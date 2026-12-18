@@ -144,7 +144,7 @@ const List<SlashCommandItem> convertoCommands = [
   ),
   SlashCommandItem(
     command: '/compress',
-    args: '<pdf> [level]',
+    args: '<pdf> [level] [-o file]',
     desc: 'Shrink PDF images and streams',
     requiresArgs: true,
     group: CommandGroup.edit,

@@ -13,6 +13,160 @@ class PdfRewriteInspection {
   final Map<_Reference, _PdfObject> _objects;
   static const _maxHeader = 4 * 1024 * 1024;
 
+  /// Restore the source Info reference that pdf_manipulator 5.0.1's full
+  /// writer copies as an object but leaves out of the trailer. Keeping the
+  /// source object preserves custom entries as well as known metadata fields.
+  /// Returns true when an output intent calls for keeping the source PDF.
+  static Future<bool> preserveCompressionMetadata(
+    File source,
+    File candidate,
+  ) async {
+    final original = await source.open();
+    _Reference? info;
+    try {
+      var position = await _startXref(original);
+      final seen = <int>{};
+      while (seen.add(position)) {
+        final trailer = (await _readTrailer(original, position)).values;
+        final value = trailer['/Info'];
+        if (value is _Reference) {
+          info = value;
+          break;
+        }
+        if (value == 'null') break;
+        if (value != null) _unverifiable();
+        final previous = trailer['/Prev'];
+        if (previous == null) break;
+        if (previous is! String) _unverifiable();
+        final offset = int.tryParse(previous);
+        if (offset == null || offset < 0 || offset >= position) _unverifiable();
+        position = offset;
+      }
+    } finally {
+      await original.close();
+    }
+
+    final rewritten = await candidate.open();
+    int? insertionOffset;
+    List<int>? suffix;
+    try {
+      final xref = await _startXref(rewritten);
+      final trailer = await _readTrailer(rewritten, xref);
+      final table = trailer.table;
+      final root = trailer.values['/Root'];
+      if (table == null || root is! _Reference) _unverifiable();
+      final catalog = await _readRewriteDictionary(rewritten, table, root);
+      if (catalog.containsKey('/OutputIntents')) return true;
+      if (info == null || trailer.values['/Info'] == info) return false;
+      if (trailer.values['/Info'] != null) _unverifiable();
+      // Confirm the referenced dictionary survived the rewrite before linking it.
+      await _readRewriteDictionary(rewritten, table, info);
+      insertionOffset = xref + trailer.dictionaryOffset! + 2;
+      await rewritten.setPosition(insertionOffset);
+      suffix = await rewritten.read(await rewritten.length() - insertionOffset);
+    } finally {
+      await rewritten.close();
+    }
+
+    final writer = await candidate.open(mode: FileMode.append);
+    try {
+      // Only the trailer moves. All xref entries and startxref stay valid.
+      await writer.truncate(insertionOffset);
+      await writer.setPosition(insertionOffset);
+      await writer.writeString('\n  /Info ${info.object} ${info.generation} R');
+      await writer.writeFrom(suffix);
+    } finally {
+      await writer.close();
+    }
+    return false;
+  }
+
+  static Future<int> _startXref(RandomAccessFile file) async {
+    final length = await file.length();
+    final start = math.max(0, length - 8192);
+    await file.setPosition(start);
+    final tail = latin1.decode(await file.read(length - start));
+    final match = RegExp(r'startxref\s+(\d+)\s+%%EOF\s*$').firstMatch(tail);
+    if (match == null) _unverifiable();
+    final position = int.tryParse(match[1]!);
+    if (position == null || position >= start + match.start) _unverifiable();
+    return position;
+  }
+
+  static Future<({_Dictionary values, String? table, int? dictionaryOffset})>
+  _readTrailer(RandomAccessFile file, int offset) async {
+    final remaining = await file.length() - offset;
+    await file.setPosition(offset);
+    final prefix = latin1.decode(await file.read(math.min(remaining, 4096)));
+    if (prefix.startsWith('xref')) {
+      const cap = 32 * 1024 * 1024;
+      await file.setPosition(offset);
+      final section = latin1.decode(await file.read(math.min(remaining, cap)));
+      final match = RegExp(r'(?:^|[\r\n])trailer\s*(?=<<)').firstMatch(section);
+      if (match == null) _unverifiable();
+      final parsed = _ObjectParser(section.substring(match.end)).value();
+      if (parsed is! _Dictionary) _unverifiable();
+      return (
+        values: parsed,
+        table: section.substring(0, match.start + 1),
+        dictionaryOffset: match.end,
+      );
+    }
+    final values = await _readObjectDictionary(file, offset);
+    if (values['/Type'] != '/XRef') _unverifiable();
+    return (values: values, table: null, dictionaryOffset: null);
+  }
+
+  static Future<_Dictionary> _readRewriteDictionary(
+    RandomAccessFile file,
+    String table,
+    _Reference reference,
+  ) async {
+    final section = RegExp(r'^xref\r?\n0 (\d+)\r?\n').firstMatch(table);
+    if (section == null || reference.object >= int.parse(section[1]!)) {
+      _unverifiable();
+    }
+    final stride = table[section.end + 19] == '\r' ? 21 : 20;
+    final offset = section.end + reference.object * stride;
+    final row = RegExp(
+      r'(\d{10}) (\d{5}) n[ \t]*\r?\n',
+    ).matchAsPrefix(table, offset);
+    if (row == null || int.parse(row[2]!) != reference.generation)
+      _unverifiable();
+    return _readObjectDictionary(file, int.parse(row[1]!), reference);
+  }
+
+  static Future<_Dictionary> _readObjectDictionary(
+    RandomAccessFile file,
+    int offset, [
+    _Reference? reference,
+  ]) async {
+    final limit = math.min(_maxHeader, await file.length() - offset);
+    var size = math.min(4096, limit);
+    if (size <= 0) _unverifiable();
+    while (true) {
+      await file.setPosition(offset);
+      final parser = _ObjectParser(latin1.decode(await file.read(size)));
+      try {
+        final object = int.tryParse(parser.take());
+        final generation = int.tryParse(parser.take());
+        if (object == null ||
+            generation == null ||
+            parser.take() != 'obj' ||
+            (reference != null &&
+                reference != (object: object, generation: generation))) {
+          _unverifiable();
+        }
+        final value = parser.value();
+        if (value is! _Dictionary) _unverifiable();
+        return value;
+      } on _IncompleteHeader {
+        if (size == limit) _unverifiable();
+        size = math.min(size * 2, limit);
+      }
+    }
+  }
+
   static Future<PdfRewriteInspection> read(File file) async {
     final input = await file.open();
     try {
