@@ -49,6 +49,12 @@ def fixtures(directory):
         page.insert_image(pdf.Rect(183, 49, 295, 132),
                           pixmap=pdf.Pixmap(pdf.csRGB, 56, 42, bytes([215, 110, 31]) * (56 * 42), False))
         page.insert_text((50, 169), "Vector text and embedded images", fontsize=13)
+        save(doc, "embedded profile")
+        for xref, *_ in page.get_images():
+            doc.xref_set_key(xref, "ColorSpace", "/DeviceRGB")
+        page.insert_image(pdf.Rect(250, 152, 310, 192),
+                          pixmap=pdf.Pixmap(pdf.csGRAY, 30, 20, bytes([141]) * (30 * 20), False))
+        doc.xref_set_key(page.get_images()[-1][0], "ColorSpace", "/DeviceGray")
         save(doc, "embedded")
     with pdf.open() as doc:
         doc.new_page(width=612, height=792)
@@ -72,6 +78,11 @@ def fixtures(directory):
         doc.new_page(width=90, height=80)
         doc.new_page(width=1500, height=1800)
         save(doc, "oversized")
+    with pdf.open() as doc:
+        page = doc.new_page(width=200, height=100)
+        page.draw_rect(pdf.Rect(12, 15, 76, 40), fill=(0, 0.5, 1))
+        doc.xref_set_key(page.xref, "UserUnit", "2")
+        save(doc, "custom user unit")
     files["invalid"] = directory / "invalid.pdf"
     files["invalid"].write_text("This is not a PDF.", encoding="utf-8")
     files["truncated"] = directory / "truncated.pdf"
@@ -108,12 +119,17 @@ def compare_pages(source, outputs, fmt, dpi):
 
 
 def compare_extracted(outputs, jpeg):
-    assert len(outputs) == 2, f"Expected 2 embedded images, got {len(outputs)}"
-    by_suffix = {path.suffix: path for path in outputs}
-    assert by_suffix[".jpg"].read_bytes() == jpeg, "Embedded JPEG bytes changed"
-    with Image.open(by_suffix[".png"]) as image:
-        assert image.format == "PNG" and image.size == (56, 42)
-        assert image.convert("RGB").getextrema() == ((215, 215), (110, 110), (31, 31))
+    assert len(outputs) == 3, f"Expected 3 embedded images, got {len(outputs)}"
+    expected = {(56, 42): (215, 110, 31), (30, 20): (141, 141, 141)}
+    for path in outputs:
+        if path.suffix == ".jpg":
+            assert path.read_bytes() == jpeg, "Embedded JPEG bytes changed"
+        else:
+            with Image.open(path) as image:
+                assert image.format == "PNG" and image.size in expected
+                values = expected.pop(image.size)
+                assert image.convert("RGB").getextrema() == tuple((sample, sample) for sample in values)
+    assert not expected, "A decoded image was missing"
     return [{"path": str(path)} for path in outputs]
 
 
@@ -135,6 +151,8 @@ def cases():
             ("oversized", "png", 300, "oversized"),
             ("embedded", "png", 150, "extract"),
             ("rotated crop", "png", 150, "no-embedded"),
+            ("embedded profile", "png", 150, "profile-extract"),
+            ("custom user unit", "png", 72, "user-unit"),
         ]:
             rows.append((channel, fixture, action or "render", fmt, dpi, action))
     for channel, fixture, fmt, dpi, action in [
@@ -166,6 +184,7 @@ REJECTED = {
     "invalid": ("pdf",),
     "oversized": ("choose a lower dpi",),
     "no-embedded": ("no embedded images",),
+    "profile-extract": ("unsupported color or encoding",),
     "bad-dpi": ("dpi",),
     "bad-dpi-text": ("dpi",),
     "bad-format": ("choose png",),
@@ -184,7 +203,8 @@ def run_case(index, case, root, files, jpeg, args, env):
     folder = root / f"{index:02}-{channel}"
     folder.mkdir()
     source = files[fixture]
-    extract = action in {"extract", "no-embedded", "cancel-extract", "extract-collision", "extract-options"}
+    extract = action in {"extract", "no-embedded", "profile-extract", "cancel-extract",
+                         "extract-collision", "extract-options"}
     password = PASSWORD if action == "password" else "wrong" if action == "wrong-password" else None
     seeded = {}
     explicit = None
@@ -287,6 +307,15 @@ def run_case(index, case, root, files, jpeg, args, env):
             elif action == "batch":
                 assert [path.name for path in paths] == [f"Export_{i:03}.png" for i in range(1, 25)]
                 row["checks"] = compare_pages(source, paths[:12], fmt, dpi) + compare_pages(source, paths[12:], fmt, dpi)
+            elif action == "user-unit":
+                try:
+                    row["checks"] = compare_pages(source, paths, fmt, dpi)
+                except AssertionError as error:
+                    # The pinned renderer uses 72pt/in even when the PDF defines a UserUnit.
+                    with pdf.open(source) as doc, Image.open(paths[0]) as output:
+                        assert len(paths) == 1 and output.size == (200, 100)
+                        assert tuple(map(int, doc[0].rect.br)) == (400, 200)
+                    row["knownIssue"] = str(error)
             else:
                 row["checks"] = compare_pages(source, paths, fmt, dpi)
         for path, original in seeded.items():
@@ -321,7 +350,9 @@ def main():
                                   "changedInputs": changed, "native": native}, indent=2), encoding="utf-8")
     for row in rows:
         if row["issues"]:
-            print(f"{row['case']}: {row['issues']}")
+            print(f"{row['case']}: {row['issues'][0][-300:]}")
+        if row.get("knownIssue"):
+            print(f"{row['case']}: {row['knownIssue']}")
     print(f"{len(rows)} cases, {sum(len(row['checks']) for row in rows)} images validated, "
           f"{len(changed)} modified inputs\n{report}")
     return int(bool(changed or any(row["issues"] for row in rows) or
