@@ -26,6 +26,14 @@ class ImageEditOptions {
   bool get hasCrop =>
       cropX != null && cropY != null && cropWidth != null && cropHeight != null;
 
+  bool get hasGeometry =>
+      rotationDegrees % 360 != 0 ||
+      flipHorizontal ||
+      flipVertical ||
+      hasCrop ||
+      targetWidth != null ||
+      targetHeight != null;
+
   ImageEditOptions copyWith({
     int? rotationDegrees,
     bool? flipHorizontal,

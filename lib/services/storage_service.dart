@@ -68,7 +68,11 @@ class StorageService {
         );
       }
       final explicitFile = File(explicitDestinationPath);
-      String canonical(String ext) => ext == 'jpeg' ? 'jpg' : ext;
+      String canonical(String ext) => switch (ext) {
+        'jpeg' => 'jpg',
+        'tif' => 'tiff',
+        _ => ext,
+      };
       final actualExt = FileUtils.getExtension(explicitDestinationPath);
       if (actualExt.isNotEmpty &&
           canonical(actualExt) !=

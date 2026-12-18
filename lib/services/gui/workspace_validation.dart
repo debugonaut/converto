@@ -149,7 +149,9 @@ class WorkspaceValidation {
     if (tool == ToolId.editImage) {
       integer('width', optional: true);
       integer('height', optional: true);
-      integer('quality', maximum: 100);
+      if (const ['', 'jpg', 'jpeg', 'webp'].contains(text('format'))) {
+        integer('quality', maximum: 100, optional: true);
+      }
       final fields = ['cropX', 'cropY', 'cropWidth', 'cropHeight'];
       final present = fields.where((name) => text(name).isNotEmpty).length;
       if (present > 0 && present < 4) {

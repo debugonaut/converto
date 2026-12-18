@@ -278,11 +278,10 @@ class _ToolWorkspaceState extends State<ToolWorkspace> {
     ..._values,
     for (final field in _fields.entries) field.key: field.value.text,
   };
-  Map<String, String> get _errors => WorkspaceValidation.check(
-    _id,
-    _optionsMap,
-    preview: _metadata[_activePath],
-  );
+  Map<String, String> get _errors => WorkspaceValidation.check(_id, {
+    ..._optionsMap,
+    'format': _format,
+  }, preview: _metadata[_activePath]);
   bool get _namesValid =>
       _id == ToolId.info ||
       (_combinedOutput
@@ -490,6 +489,10 @@ class _ToolWorkspaceState extends State<ToolWorkspace> {
       options[entry.key] = entry.value.text;
     }
     options['format'] = _format;
+    if (_id == ToolId.editImage &&
+        !const ['jpg', 'jpeg', 'webp'].contains(_format)) {
+      options.remove('quality');
+    }
     if (_id == ToolId.split && options['splitMode'] == 'count')
       options.remove('pages');
     if (_id == ToolId.protect &&
@@ -1429,7 +1432,20 @@ class _ToolWorkspaceState extends State<ToolWorkspace> {
             Expanded(child: _field('height', 'Height (px)', hint: 'Auto')),
           ],
         ),
-        _field('quality', 'JPEG / WebP quality (1–100)', initial: '85'),
+        if (const ['jpg', 'jpeg', 'webp'].contains(_format)) ...[
+          _field('quality', 'JPEG / WebP quality (1–100)', initial: '85'),
+          Text(
+            const ['jpg', 'jpeg'].contains(_format)
+                ? 'Lower quality can blur fine detail. JPEG fills transparent areas with white.'
+                : 'Lower quality can blur fine detail. Lossless WebP keeps its original pixels.',
+            style: const TextStyle(color: AppTheme.muted, fontSize: 12),
+          ),
+        ],
+        if (_format == 'ico')
+          const Text(
+            'New icons fit on a square canvas up to 256 × 256 pixels.',
+            style: TextStyle(color: AppTheme.muted, fontSize: 12),
+          ),
         TextButton.icon(
           onPressed: _busy
               ? null

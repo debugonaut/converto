@@ -9,6 +9,7 @@ import '../../models/gui/tool_definition.dart';
 import '../file_operations.dart';
 import '../pdf/pdf_engine.dart';
 import '../pdf/pdf_extended_tools.dart';
+import '../converters/image_converter.dart';
 import '../converters/pdf_converter.dart';
 import '../scanned_pdf_service.dart';
 import 'output_names.dart';
@@ -401,13 +402,25 @@ class GuiExecutor {
                       onProgress: progress,
                     ),
                   );
+                } else if (edit != null) {
+                  generated.add(
+                    await ImageConverter().convert(
+                      sourceFile: source,
+                      targetFormat: target,
+                      outputPath: destination(target),
+                      imageOptions: edit,
+                      editing: true,
+                      onOriginalRetained: (message) =>
+                          details.add('${p.basename(source.path)} · $message'),
+                      onProgress: progress,
+                    ),
+                  );
                 } else {
                   generated.add(
                     await FileOperations.convert(
                       sourceFile: source,
                       targetFormat: target,
                       outputPath: destination(target),
-                      imageOptions: edit,
                       quality: integer('quality', 85, min: 1, max: 100),
                       recordHistory: false,
                       onProgress: progress,
