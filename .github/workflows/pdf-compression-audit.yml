@@ -2,13 +2,6 @@ name: PDF compression audit
 
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/image-compression-audit]
-    paths:
-      - '.github/workflows/pdf-compression-audit.yml'
-      - 'lib/services/pdf/**'
-      - 'tool/audit_pdf_compression*'
-      - 'test/widget/pdf_compression_test.dart'
   pull_request:
     paths:
       - '.github/workflows/pdf-compression-audit.yml'

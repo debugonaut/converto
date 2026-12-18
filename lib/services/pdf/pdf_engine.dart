@@ -4,11 +4,13 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as p;
 import 'package:pdf_manipulator/io.dart';
 import 'package:pdf_manipulator/pdf_manipulator.dart';
 
 import '../../core/utils/file_utils.dart';
 import '../../models/pdf_layout_options.dart';
+import '../converters/raster_encoding.dart';
 import '../storage_service.dart';
 import 'page_number_bridge.dart';
 import 'pdf_extended_tools.dart';
@@ -660,125 +662,137 @@ class PdfEngine {
     String? outputDirectory,
     String? firstPageOutputPath,
     void Function(double progress)? onProgress,
+    Future<void> Function()? checkpoint,
   }) async {
     final format = targetFormat.replaceAll('.', '').toLowerCase();
-    if (dpi < 1) throw ArgumentError('DPI must be positive.');
-    if (maxPages != null && maxPages < 1)
+    if (dpi < 1 || dpi > 65535) {
+      throw ArgumentError('DPI must be between 1 and 65535.');
+    }
+    if (maxPages != null && maxPages < 1) {
       throw ArgumentError('Page limit must be positive.');
+    }
     final ext = format == 'jpeg' ? 'jpg' : format;
-    if (ext != 'png' && ext != 'jpg' && ext != 'webp') {
-      throw ArgumentError(
-        'PDF page export supports PNG, JPG, or WebP, not .$targetFormat.',
-      );
+    if (!['png', 'jpg', 'webp'].contains(ext)) {
+      throw ArgumentError('Choose PNG, JPG, or WebP for PDF page export.');
     }
     if (ext == 'webp' && !await _hasWebpEncoder()) {
       throw PdfToolUnavailable(
         'PDF to WebP needs a working local encoder. Install cwebp (Google '
-        'WebP tools) or ImageMagick with WebP support. Converto never writes '
-        'PNG bytes under a .webp name and never downloads an encoder.',
+        'WebP tools) or ImageMagick with WebP support.',
       );
     }
 
     final outputDir = outputDirectory != null
         ? Directory(outputDirectory)
         : await StorageService().getOutputDirectory();
-    if (!outputDir.existsSync()) {
-      outputDir.createSync(recursive: true);
+    final base = FileUtils.sanitizeFileName(
+      FileUtils.getBaseNameWithoutExtension(sourceFile.path),
+    );
+    final explicit = firstPageOutputPath == null
+        ? null
+        : await StorageService().resolveOutputFile(
+            originalName: '${base}_page_1',
+            targetExtension: ext,
+            explicitDestinationPath: firstPageOutputPath,
+          );
+    if (explicit != null &&
+        await explicit.exists() &&
+        await FileSystemEntity.identical(explicit.path, sourceFile.path)) {
+      throw ArgumentError('Choose an output path separate from the input PDF.');
     }
 
-    final doc = await _instance.open(
-      FileSource(sourceFile),
-      password: password,
-    );
-    final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
-    final results = <File>[];
-    final newlyCreated = <File>[];
-
-    final limit = maxPages == null
-        ? doc.pageCount
-        : (maxPages < doc.pageCount ? maxPages : doc.pageCount);
-
+    await outputDir.create(recursive: true);
+    final stage = await outputDir.createTemp('.converto-pages-');
+    final outputs = <File>[];
     try {
-      for (var index = 0; index < limit; index++) {
-        final info = doc.pages[index];
-        final width = (info.effectiveWidth * dpi / 72).round();
-        final height = (info.effectiveHeight * dpi / 72).round();
+      final doc = await _instance.open(
+        FileSource(sourceFile),
+        password: password,
+      );
+      try {
+        final count = math.min(maxPages ?? doc.pageCount, doc.pageCount);
+        if (count == 0) throw ArgumentError('The PDF has no pages.');
+        for (var index = 0; index < count; index++) {
+          await checkpoint?.call();
+          final info = doc.pages[index];
+          final width = math.max(1, (info.effectiveWidth * dpi / 72).ceil());
+          final height = math.max(1, (info.effectiveHeight * dpi / 72).ceil());
+          // The bundled renderer otherwise silently reduces the scale.
+          const maxPixels = 16000000;
+          final pageNumber = index + 1;
+          final resolutionError =
+              'Page $pageNumber cannot render at $dpi DPI. Choose a lower DPI.';
+          if (width > maxPixels ~/ height) throw ArgumentError(resolutionError);
 
-        var pageBytes = Uint8List(0);
-        await for (final page in doc.render(
-          pages: PdfPages.single(index),
-          size: PdfRenderSize(maxWidth: width, maxHeight: height),
-        )) {
-          pageBytes = page.data;
-          break;
-        }
-        if (pageBytes.isEmpty)
-          throw StateError('Page ${index + 1} did not render.');
-
-        final output = index == 0 && firstPageOutputPath != null
-            ? await StorageService().resolveOutputFile(
-                originalName: '${base}_page_1',
-                targetExtension: ext,
-                explicitDestinationPath: firstPageOutputPath,
+          final page = await doc
+              .render(
+                pages: PdfPages.single(index),
+                size: PdfRenderSize(maxWidth: width, maxHeight: height),
               )
-            : File(
-                FileUtils.getUniqueFilePath(
-                  outputDir.path,
-                  '${FileUtils.sanitizeFileName(base)}_page_${index + 1}.$ext',
-                ),
-              );
-        if (!output.existsSync()) newlyCreated.add(output);
-
-        if (ext == 'jpg') {
-          final decoded = img.decodePng(pageBytes);
-          if (decoded == null) {
-            throw Exception('Could not convert page ${index + 1} to JPG.');
+              .first;
+          if (page.data.isEmpty) {
+            throw StateError('Page $pageNumber did not render.');
           }
-          await StorageService.writeAtomically(
-            output,
-            (temp) => temp.writeAsBytes(
-              img.encodeJpg(decoded, quality: 90),
-              flush: true,
-            ),
-          );
-        } else if (ext == 'webp') {
-          final tempPng = File('${output.path}.source.png');
-          final encoded = File('${output.path}.encoded.webp');
-          try {
-            await tempPng.writeAsBytes(pageBytes, flush: true);
-            if (!await _encodeWebp(tempPng.path, encoded.path)) {
+          final staged = File(p.join(stage.path, '$pageNumber.$ext'));
+          if (ext == 'webp') {
+            final png = File(p.join(stage.path, 'source.png'));
+            await png.writeAsBytes(page.data);
+            if (!await _encodeWebp(png.path, staged.path)) {
               throw PdfToolUnavailable(
-                'Could not encode page ${index + 1} as WebP. Check that cwebp '
-                'or ImageMagick with WebP support is available.',
+                'Could not encode page $pageNumber as WebP.',
               );
             }
-            // Only replace an existing destination after a valid WebP exists.
-            await StorageService.writeAtomically(
-              output,
-              (temp) => encoded.copy(temp.path),
+          } else if (ext == 'jpg') {
+            final decoded = img.decodePng(page.data);
+            if (decoded == null) {
+              throw StateError('Could not convert page $pageNumber to JPG.');
+            }
+            await staged.writeAsBytes(
+              encodeJpeg(
+                decoded,
+                quality: 90,
+                density: (unit: 1, x: dpi, y: dpi),
+              ),
             );
-          } finally {
-            if (tempPng.existsSync()) tempPng.deleteSync();
-            if (encoded.existsSync()) encoded.deleteSync();
+          } else {
+            await staged.writeAsBytes(setPngDpi(page.data, dpi));
           }
-        } else {
-          await StorageService.writeAtomically(
-            output,
-            (temp) => temp.writeAsBytes(pageBytes, flush: true),
-          );
+          onProgress?.call(pageNumber / count);
         }
+        await checkpoint?.call();
 
-        results.add(output);
-        onProgress?.call((index + 1) / limit);
+        // Publish the caller's named file last, after all pages have rendered.
+        for (var page = explicit == null ? 1 : 2; page <= count; page++) {
+          final stem = '${base}_page_$page';
+          var path = FileUtils.getUniqueFilePath(outputDir.path, '$stem.$ext');
+          if (explicit != null &&
+              p.normalize(p.absolute(path)).toLowerCase() ==
+                  p.normalize(explicit.absolute.path).toLowerCase()) {
+            path = FileUtils.getUniqueFilePath(
+              outputDir.path,
+              '${p.basenameWithoutExtension(path)}_1.$ext',
+            );
+          }
+          outputs.add(File(p.join(stage.path, '$page.$ext')).renameSync(path));
+        }
+      } finally {
+        await doc.dispose();
       }
+      if (explicit != null) {
+        final first = File(p.join(stage.path, '1.$ext'));
+        await StorageService.writeAtomically(
+          explicit,
+          (temp) => first.copy(temp.path),
+        );
+        outputs.insert(0, explicit);
+      }
+      return outputs;
     } catch (_) {
-      _deleteFiles(newlyCreated);
+      _deleteFiles(outputs);
       rethrow;
     } finally {
-      await doc.dispose();
+      await stage.delete(recursive: true);
     }
-
-    return results;
   }
 
   /// Splits a PDF into chunks of [every] pages.

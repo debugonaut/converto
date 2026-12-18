@@ -51,7 +51,7 @@ class ToolDefinition {
   }
 
   List<String> targets(Iterable<String> extensions) {
-    if (id == ToolId.pdfImages) return ['png', 'jpg'];
+    if (id == ToolId.pdfImages) return ['png', 'jpg', 'webp'];
     if (id == ToolId.pdfOffice) return ['docx', 'xlsx', 'pptx'];
     if (id == ToolId.pdfText) return ['txt'];
     if (id == ToolId.compare) return ['html'];

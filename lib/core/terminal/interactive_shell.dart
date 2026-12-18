@@ -7,6 +7,7 @@ import 'package:converto/services/converters/image_converter.dart';
 import 'package:converto/services/converters/pdf_converter.dart';
 import 'package:converto/services/history_service.dart';
 import 'package:converto/services/pdf/pdf_engine.dart';
+import 'package:converto/services/pdf/pdf_extended_tools.dart';
 import 'package:converto/services/storage_service.dart';
 import 'package:converto/services/file_operations.dart';
 import 'input_parser.dart';
@@ -739,11 +740,16 @@ class InteractiveShell {
 
   static Future<bool> _promptPdfToImages(File file) async {
     stdout.write(
-      '${TerminalUI.style('Image format', TerminalUI.bold)} (png, jpg, or webp; default png): ',
+      '${TerminalUI.style('Image format', TerminalUI.bold)} (png, jpg, webp, or extract; default png): ',
     );
     final format =
         (await SlashPrompt.readPlainLine())?.trim().toLowerCase() ?? '';
-    return _executePdf2Img(file, format.isEmpty ? 'png' : format);
+    return executePdfToImages(
+      file,
+      format.isEmpty ? 'png' : format,
+      extract: format == 'extract',
+      interactive: true,
+    );
   }
 
   static Future<bool> _promptEditImage(File file) async {
@@ -1909,81 +1915,108 @@ class InteractiveShell {
   static Future<void> _parsePdf2ImgCommand(String args) async {
     final parsed = _parseArgs(
       _tokenize(args),
-      valueOptions: {'--to', '-t', '--dpi', '--output', '-o'},
+      valueOptions: {'--to', '-t', '--dpi', '--output', '-o', '--password'},
+      boolFlags: {'--extract'},
     );
     final file = await _requirePdf(
       parsed.positional.firstOrNull,
-      'export pages',
+      'export images',
     );
     if (file == null) return;
 
-    var fmt =
-        _option(parsed, ['--to', '-t']) ??
-        (parsed.positional.length >= 2 ? parsed.positional[1] : null);
-    if (fmt == null) {
+    final extract = _hasFlag(parsed, '--extract');
+    final format = _option(parsed, ['--to', '-t']);
+    final resolution = _option(parsed, ['--dpi']);
+    if (extract &&
+        (parsed.positional.length > 1 ||
+            format != null ||
+            resolution != null)) {
+      throw const FormatException(
+        'DPI and format only apply to rendered pages.',
+      );
+    }
+    if (parsed.positional.length > 3) {
+      throw const FormatException('Use /pdf2img <pdf> [format] [dpi].');
+    }
+    var fmt = format ?? parsed.positional.elementAtOrNull(1);
+    if (fmt == null && !extract && parsed.options.isEmpty) {
       stdout.write(
         '${TerminalUI.style('Output format', TerminalUI.bold)} (png, jpg, or webp; default png): ',
       );
-      fmt = (await SlashPrompt.readPlainLine())?.trim() ?? 'png';
+      fmt = (await SlashPrompt.readPlainLine())?.trim();
     }
-
-    final dpi = int.parse(
-      _option(parsed, ['--dpi']) ??
-          (parsed.positional.length > 2 ? parsed.positional[2] : '150'),
+    final dpi = int.tryParse(
+      resolution ?? parsed.positional.elementAtOrNull(2) ?? '150',
     );
-    final rawOutput = _option(parsed, ['--output', '-o']);
-    final outputExt = rawOutput == null
-        ? ''
-        : FileUtils.getExtension(rawOutput);
-    final explicitFile =
-        rawOutput != null &&
-        !Directory(rawOutput).existsSync() &&
-        ['png', 'jpg', 'jpeg', 'webp'].contains(outputExt);
-
-    await _executePdf2Img(
+    if (dpi == null) throw const FormatException('DPI must be an integer.');
+    await executePdfToImages(
       file,
-      fmt.isEmpty ? 'png' : fmt,
+      fmt == null || fmt.isEmpty ? 'png' : fmt,
       dpi: dpi,
-      outputDirectory: explicitFile ? File(rawOutput).parent.path : rawOutput,
-      explicitOutputFile: explicitFile ? rawOutput : null,
+      extract: extract,
+      password: _option(parsed, ['--password']),
+      outputPath: _option(parsed, ['--output', '-o']),
+      interactive: true,
     );
   }
 
-  static Future<bool> _executePdf2Img(
+  static Future<bool> executePdfToImages(
     File file,
-    String fmt, {
+    String format, {
     int dpi = 150,
-    String? outputDirectory,
-    String? explicitOutputFile,
+    bool extract = false,
+    String? password,
+    String? outputPath,
+    bool interactive = false,
   }) async {
-    TerminalUI.step('Rasterizing PDF pages to .$fmt ($dpi DPI) ...');
+    final outputExt = outputPath == null
+        ? ''
+        : FileUtils.getExtension(outputPath);
+    final namedFile =
+        outputPath != null &&
+        !Directory(outputPath).existsSync() &&
+        !outputPath.endsWith('/') &&
+        !(Platform.isWindows && outputPath.endsWith('\\')) &&
+        ['png', 'jpg', 'jpeg', 'webp'].contains(outputExt);
+    final label = extract
+        ? 'Extracting embedded images'
+        : 'Rasterizing PDF pages to .$format ($dpi DPI)';
+    final unit = extract ? 'image' : 'page';
+    void progress(double value) =>
+        TerminalUI.printProgressBar(value, label: '$label...');
     final stopwatch = Stopwatch()..start();
     try {
-      final results = await PdfEngine.renderPages(
-        sourceFile: file,
-        targetFormat: fmt,
-        dpi: dpi,
-        outputDirectory: outputDirectory,
-        firstPageOutputPath: explicitOutputFile,
-        onProgress: (p) =>
-            TerminalUI.printProgressBar(p, label: 'Rasterizing pages...'),
-      );
-
-      stopwatch.stop();
-
+      if (extract && namedFile) {
+        throw ArgumentError('Choose an output directory for embedded images.');
+      }
+      TerminalUI.step('$label ...');
+      final results = extract
+          ? await PdfExtendedTools.extractImages(
+              sourceFile: file,
+              outputDirectory: outputPath,
+              password: password,
+              onProgress: progress,
+            )
+          : await PdfEngine.renderPages(
+              sourceFile: file,
+              targetFormat: format,
+              dpi: dpi,
+              outputDirectory: namedFile
+                  ? File(outputPath).parent.path
+                  : outputPath,
+              firstPageOutputPath: namedFile ? outputPath : null,
+              password: password,
+              onProgress: progress,
+            );
       TerminalUI.success(
-        'Exported ${results.length} page${results.length == 1 ? '' : 's'}!',
+        'Exported ${results.length} $unit${results.length == 1 ? '' : 's'}!',
         elapsedMs: stopwatch.elapsedMilliseconds,
       );
-      await _printSavedFiles(results);
+      await _printSavedFiles(results, offerActions: interactive);
       return true;
     } catch (e) {
       exitCode = 1;
-      TerminalUI.error(
-        'PDF rasterization failed: ${PdfEngine.errorMessage(e)}',
-        hint:
-            'The bundled engine handles this locally; no native tools needed.',
-      );
+      TerminalUI.error('PDF image export failed: ${PdfEngine.errorMessage(e)}');
       return false;
     }
   }
@@ -2444,14 +2477,17 @@ class InteractiveShell {
     return (value * multiplier).round();
   }
 
-  static Future<void> _printSavedFiles(List<File> files) async {
+  static Future<void> _printSavedFiles(
+    List<File> files, {
+    bool offerActions = true,
+  }) async {
     for (final file in files) {
       stdout.writeln(
         '  ${TerminalUI.style('Saved:', TerminalUI.gray)} ${file.path} '
         '(${FileUtils.formatBytes(file.lengthSync())})',
       );
     }
-    if (files.isNotEmpty) {
+    if (offerActions && files.isNotEmpty) {
       await _offerPostAction(files);
     }
   }
