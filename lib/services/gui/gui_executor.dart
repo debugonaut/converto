@@ -470,50 +470,45 @@ class GuiExecutor {
                   );
                 }
               case ToolId.split:
-                if (text('splitMode') == 'size') {
+                final mode = text(
+                  'splitMode',
+                  text('pages').isEmpty ? 'count' : 'ranges',
+                );
+                int? limit;
+                if (mode == 'size') {
                   final size = decimal('maxSizeMb', 10);
                   if (size <= 0 || size > 1024 * 1024)
                     throw ArgumentError(
                       'Enter a positive target size up to 1048576 MB.',
                     );
-                  final limit = (size * 1024 * 1024).floor();
+                  limit = (size * 1024 * 1024).floor();
                   if (limit < 1)
                     throw ArgumentError(
                       'Target size must be at least one byte.',
                     );
-                  final parts = await PdfEngine.splitBySize(
-                    sourceFile: source,
-                    maxBytes: limit,
-                    allowOversizedPages: true,
-                    outputDirectory: folder.path,
-                    onProgress: progress,
-                  );
-                  generated.addAll(parts);
+                }
+                final parts = await PdfEngine.split(
+                  sourceFile: source,
+                  every: mode == 'count' ? integer('every', 1, min: 1) : null,
+                  expression: mode == 'ranges' || mode == 'selection'
+                      ? text('pages')
+                      : null,
+                  maxBytes: limit,
+                  combineRanges: mode == 'selection',
+                  allowOversizedPages: limit != null,
+                  outputDirectory: folder.path,
+                  onProgress: progress,
+                  checkpoint: checkpoint,
+                );
+                generated.addAll(parts);
+                if (limit != null) {
                   final oversized = parts
-                      .where((file) => file.lengthSync() > limit)
+                      .where((file) => file.lengthSync() > limit!)
                       .length;
                   if (oversized > 0)
                     details.add(
                       '$oversized single-page parts exceed the target size and were retained.',
                     );
-                } else if (text('pages').trim().isNotEmpty) {
-                  generated.addAll(
-                    await PdfEngine.splitExpression(
-                      sourceFile: source,
-                      expression: text('pages'),
-                      outputDirectory: folder.path,
-                      onProgress: progress,
-                    ),
-                  );
-                } else {
-                  generated.addAll(
-                    await PdfEngine.splitEvery(
-                      sourceFile: source,
-                      every: integer('every', 1, min: 1),
-                      outputDirectory: folder.path,
-                      onProgress: progress,
-                    ),
-                  );
                 }
               case ToolId.extract:
                 generated.add(

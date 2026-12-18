@@ -250,39 +250,34 @@ class SplitCommand extends _PdfToolCommand {
         abbr: 's',
         help: 'Maximum size per part, e.g. 5MB or 500KB',
       )
+      ..addFlag(
+        'combine',
+        negatable: false,
+        help: 'Save selected pages in one PDF. Use with --pages.',
+      )
+      ..addFlag(
+        'allow-oversized',
+        negatable: false,
+        help: 'Keep an oversized page in its own part. Use with --size.',
+      )
       ..addOption('output', abbr: 'o', help: 'Output directory');
   }
 
   @override
   Future<String> execute(File source) async {
-    final pages = argResults!['pages'] as String?;
-    final size = argResults!['size'] as String?;
-    final every = argResults!['every'] as String?;
-
-    late final List<File> parts;
-    if (pages != null) {
-      parts = await PdfEngine.splitExpression(
-        sourceFile: source,
-        expression: pages,
-        outputDirectory: argResults!['output'] as String?,
-        onProgress: _printProgress,
-      );
-    } else if (size != null) {
-      parts = await PdfEngine.splitBySize(
-        sourceFile: source,
-        maxBytes: _parseBytes(size),
-        outputDirectory: argResults!['output'] as String?,
-        onProgress: _printProgress,
-      );
-    } else {
-      parts = await PdfEngine.splitEvery(
-        sourceFile: source,
-        every: int.parse(every ?? '1'),
-        outputDirectory: argResults!['output'] as String?,
-        onProgress: _printProgress,
-      );
+    final args = argResults!;
+    if (args.rest.length != 1) {
+      throw ArgumentError('Split requires exactly one PDF.');
     }
-
+    final parts = await InteractiveShell.splitPdf(
+      source,
+      every: args.option('every'),
+      pages: args.option('pages'),
+      size: args.option('size'),
+      combine: args.flag('combine'),
+      allowOversized: args.flag('allow-oversized'),
+      output: args.option('output'),
+    );
     _printSaved(parts);
     return 'Split into ${parts.length} PDF${parts.length == 1 ? '' : 's'}!';
   }
@@ -1384,26 +1379,6 @@ void _printSaved(List<File> files) {
       '(${FileUtils.formatBytes(file.lengthSync())})',
     );
   }
-}
-
-int _parseBytes(String raw) {
-  final match = RegExp(
-    r'^\s*([0-9]+(?:\.[0-9]+)?)\s*(b|kb|mb|gb)?\s*$',
-    caseSensitive: false,
-  ).firstMatch(raw);
-  if (match == null) {
-    throw UsageException('Use a size such as 500KB, 5MB, or 1GB.', '');
-  }
-
-  final value = double.parse(match.group(1)!);
-  final unit = (match.group(2) ?? 'b').toLowerCase();
-  final multiplier = switch (unit) {
-    'kb' => 1024,
-    'mb' => 1024 * 1024,
-    'gb' => 1024 * 1024 * 1024,
-    _ => 1,
-  };
-  return (value * multiplier).round();
 }
 
 Future<String?> _readSecret(String label) async {

@@ -103,12 +103,15 @@ class WorkspaceValidation {
       errors['password'] = 'Enter a password.';
     if (tool == ToolId.protect && text('password') != text('confirmPassword'))
       errors['confirmPassword'] = 'Passwords do not match.';
-    if ([ToolId.extract, ToolId.organize].contains(tool) &&
+    final splitMode = text('splitMode');
+    final selectsPages =
+        tool == ToolId.split &&
+        (['ranges', 'selection'].contains(splitMode) ||
+            (splitMode.isEmpty && text('pages').isNotEmpty));
+    if (([ToolId.extract, ToolId.organize].contains(tool) || selectsPages) &&
         text('pages').isEmpty)
       errors['pages'] = 'Select at least one page.';
-    if (([ToolId.extract, ToolId.organize].contains(tool) ||
-            (tool == ToolId.split &&
-                !['count', 'size'].contains(text('splitMode')))) &&
+    if (([ToolId.extract, ToolId.organize].contains(tool) || selectsPages) &&
         text('pages').isNotEmpty &&
         preview?.kind == 'pdf') {
       try {
@@ -120,9 +123,9 @@ class WorkspaceValidation {
       }
     }
     if (tool == ToolId.split) {
-      if (text('splitMode') == 'size')
+      if (splitMode == 'size')
         decimal('maxSizeMb', minimum: .000001, maximum: 1048576);
-      else if (text('pages').isEmpty)
+      else if (!selectsPages)
         integer('every');
     }
     if (tool == ToolId.pdfImages && text('imageMode') != 'extract')

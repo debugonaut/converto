@@ -158,6 +158,28 @@ void main() {
     expect(find.widgetWithText(TextField, 'Resolution (DPI)'), findsNothing);
     expect(run(tester).onPressed, isNotNull);
   });
+  testWidgets('split can save an ordered selection into one PDF', (
+    tester,
+  ) async {
+    final job = RecordingJob();
+    await mount(tester, ToolId.split, job: job);
+    final mode = find.byType(DropdownButtonFormField<String>).first;
+    await tester.ensureVisible(mode);
+    await tester.tap(mode);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Selected pages in one PDF').last);
+    await tester.pumpAndSettle();
+    final pages = find.widgetWithText(TextField, 'Selected pages');
+    expect(pages, findsOneWidget);
+    expect(run(tester).onPressed, isNull);
+    await tester.enterText(pages, '2, 1');
+    await tester.pumpAndSettle();
+    expect(run(tester).onPressed, isNotNull);
+    await tester.tap(find.byKey(const Key('run-tool')));
+    await tester.pumpAndSettle();
+    expect(job.last!.options['splitMode'], 'selection');
+    expect(job.last!.options['pages'], '2, 1');
+  });
   testWidgets(
     'certificate cancellation preserves selection and a run clears secrets',
     (tester) async {

@@ -656,34 +656,23 @@ class InteractiveShell {
   static Future<bool> _promptSplit(File file) async {
     stdout.write(
       '${TerminalUI.style('Split every N pages, or a page range', TerminalUI.bold)} '
-      '(e.g. 1, 2, or 1-3,5): ',
+      '(e.g. 2, 1-3,5, or one 3,1 for one PDF): ',
     );
-    final input = (await SlashPrompt.readPlainLine())?.trim() ?? '1';
-    if (input.isEmpty) return false;
-
+    final input = (await SlashPrompt.readPlainLine())?.trim();
+    if (input == null) return false;
     try {
-      if (input.contains(',') || input.contains('-')) {
-        final parts = await PdfEngine.splitExpression(
-          sourceFile: file,
-          expression: input,
-          onProgress: (p) =>
-              TerminalUI.printProgressBar(p, label: 'Splitting pages...'),
-        );
-        await _printParts(parts);
-      } else {
-        final every = int.tryParse(input) ?? 1;
-        final parts = await PdfEngine.splitEvery(
-          sourceFile: file,
-          every: every,
-          onProgress: (p) =>
-              TerminalUI.printProgressBar(p, label: 'Splitting pages...'),
-        );
-        await _printParts(parts);
-      }
+      final combine = input.startsWith('one ');
+      final ranges = combine || input.contains(',') || input.contains('-');
+      final parts = await splitPdf(
+        file,
+        every: ranges ? null : (input.isEmpty ? '1' : input),
+        pages: ranges ? (combine ? input.substring(4) : input) : null,
+        combine: combine,
+      );
+      await _printParts(parts);
       return true;
-    } catch (e) {
-      exitCode = 1;
-      _pdfFailure('Split', e);
+    } catch (error) {
+      _pdfFailure('Split', error);
       return false;
     }
   }
@@ -946,61 +935,82 @@ class InteractiveShell {
         '--output',
         '-o',
       },
+      boolFlags: {'--combine', '--allow-oversized'},
     );
+    if (parsed.positional.length > 1)
+      throw ArgumentError('Split requires exactly one PDF.');
     final file = await _requirePdf(parsed.positional.firstOrNull, 'split');
     if (file == null) return;
 
-    final pagesExpr = _option(parsed, ['--pages', '-p']);
-    final sizeRaw = _option(parsed, ['--size', '-s']);
-    final everyRaw = _option(parsed, ['--every', '-e']);
-
-    try {
-      if (pagesExpr != null) {
-        final parts = await PdfEngine.splitExpression(
-          sourceFile: file,
-          expression: pagesExpr,
-          outputDirectory: _option(parsed, ['--output', '-o']),
-          onProgress: (p) =>
-              TerminalUI.printProgressBar(p, label: 'Splitting pages...'),
-        );
-        await _printParts(parts);
-        return;
-      }
-
-      if (sizeRaw != null) {
-        final parts = await PdfEngine.splitBySize(
-          sourceFile: file,
-          maxBytes: _parseBytes(sizeRaw),
-          outputDirectory: _option(parsed, ['--output', '-o']),
-          onProgress: (p) =>
-              TerminalUI.printProgressBar(p, label: 'Measuring parts...'),
-        );
-        await _printParts(parts);
-        return;
-      }
-
-      var every = everyRaw == null ? null : int.parse(everyRaw);
-      if (every == null) {
-        stdout.write(
-          '${TerminalUI.style('Pages per part', TerminalUI.bold)} (default 1): ',
-        );
-        every =
-            int.tryParse((await SlashPrompt.readPlainLine())?.trim() ?? '1') ??
-            1;
-      }
-
-      final parts = await PdfEngine.splitEvery(
-        sourceFile: file,
-        every: every,
-        outputDirectory: _option(parsed, ['--output', '-o']),
-        onProgress: (p) =>
-            TerminalUI.printProgressBar(p, label: 'Splitting pages...'),
+    final pages = _option(parsed, ['--pages', '-p']);
+    final size = _option(parsed, ['--size', '-s']);
+    var every = _option(parsed, ['--every', '-e']);
+    final combine = _hasFlag(parsed, '--combine');
+    final allowOversized = _hasFlag(parsed, '--allow-oversized');
+    if (pages == null &&
+        size == null &&
+        every == null &&
+        !combine &&
+        !allowOversized &&
+        stdin.hasTerminal) {
+      stdout.write(
+        '${TerminalUI.style('Pages per part', TerminalUI.bold)} (default 1): ',
       );
-      await _printParts(parts);
-    } catch (e) {
-      exitCode = 1;
-      _pdfFailure('Split', e);
+      final answer = (await SlashPrompt.readPlainLine())?.trim();
+      if (answer == null) return;
+      if (answer.isNotEmpty) every = answer;
     }
+    await _printParts(
+      await splitPdf(
+        file,
+        every: every,
+        pages: pages,
+        size: size,
+        combine: combine,
+        allowOversized: allowOversized,
+        output: _option(parsed, ['--output', '-o']),
+      ),
+    );
+  }
+
+  static Future<List<File>> splitPdf(
+    File file, {
+    String? every,
+    String? pages,
+    String? size,
+    String? output,
+    bool combine = false,
+    bool allowOversized = false,
+  }) async {
+    final count = every == null ? null : int.tryParse(every.trim());
+    if (every != null && count == null) {
+      throw const FormatException(
+        'Pages per part must be a positive whole number.',
+      );
+    }
+    final byteLimit = size == null ? null : _parseBytes(size);
+    final parts = await PdfEngine.split(
+      sourceFile: file,
+      every: count,
+      expression: pages,
+      maxBytes: byteLimit,
+      combineRanges: combine,
+      allowOversizedPages: allowOversized,
+      outputDirectory: output,
+      onProgress: (value) =>
+          TerminalUI.printProgressBar(value, label: 'Splitting pages...'),
+    );
+    if (byteLimit != null && allowOversized) {
+      final oversized = parts
+          .where((part) => part.lengthSync() > byteLimit)
+          .length;
+      if (oversized > 0) {
+        TerminalUI.step(
+          '$oversized single-page parts exceed the target size and were retained.',
+        );
+      }
+    }
+    return parts;
   }
 
   static Future<void> _parseExtractCommand(String args) async {
