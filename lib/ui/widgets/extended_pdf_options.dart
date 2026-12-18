@@ -155,6 +155,7 @@ class ExtendedPdfOptions extends StatelessWidget {
         choice('splitMode', 'Split mode', const {
           'count': 'Pages per part',
           'ranges': 'Page ranges',
+          'selection': 'Selected pages in one PDF',
           'size': 'Target file size',
         }, 'count'),
         if (value('splitMode', 'count') == 'size') ...[
@@ -162,7 +163,14 @@ class ExtendedPdfOptions extends StatelessWidget {
           note(
             'A single page that exceeds the target is kept in its own part and reported. No page is dropped.',
           ),
-        ] else if (value('splitMode', 'count') == 'ranges')
+        ] else if (value('splitMode', 'count') == 'selection')
+          field(
+            'pages',
+            'Selected pages',
+            hint: '3, 1-2, 7',
+            help: 'Pages appear in this order.',
+          )
+        else if (value('splitMode', 'count') == 'ranges')
           field(
             'pages',
             'Page ranges',

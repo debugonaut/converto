@@ -1,0 +1,56 @@
+name: Split PDF audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/split-pdf-audit]
+
+permissions:
+  contents: read
+
+jobs:
+  split-pdf:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+      CONVERTO_HISTORY: 'off'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: flutter pub get
+      - run: python -m pip install -r tool/audit-requirements.txt
+      - if: runner.os == 'Windows'
+        run: python -m pip install "pywinpty>=2,<4"
+      - name: Test the workspace and worker
+        run: flutter test --no-pub --reporter expanded test/unit/gui_workflow_test.dart test/widget/feature_parity_test.dart
+      - id: build_cli
+        if: ${{ !cancelled() }}
+        run: dart build cli --target bin/converto.dart --output build/audit/split-pdf-cli --verbosity warning
+      - id: build_worker
+        if: ${{ !cancelled() }}
+        run: dart build cli --target tool/audit_split_pdf.dart --output build/audit/split-pdf-worker --verbosity warning
+      - name: Verify output pages and real terminal commands
+        if: ${{ !cancelled() && steps.build_cli.outcome == 'success' && steps.build_worker.outcome == 'success' }}
+        shell: bash
+        run: |
+          cli=build/audit/split-pdf-cli/bundle/bin/converto
+          worker=build/audit/split-pdf-worker/bundle/bin/audit_split_pdf
+          if [[ "$RUNNER_OS" == Windows ]]; then cli="$cli.exe"; worker="$worker.exe"; fi
+          python tool/audit_split_pdf.py --cli "$cli" --worker "$worker"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: split-pdf-results-${{ matrix.os }}
+          path: build/audit/split-pdf/run-*/results.json

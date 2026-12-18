@@ -4,7 +4,7 @@ typedef _MergePage = ({_Reference reference, _Dictionary dictionary});
 typedef _MergeLink = ({
   int page,
   int annotation,
-  int target,
+  int? target,
   List<Object> view,
 });
 
@@ -86,6 +86,40 @@ class PdfMergeLayout {
     List<PdfMergeLayout> inputs,
   ) async {
     if (inputs.every((input) => input._links.isEmpty)) return;
+    await _restoreLinks(output, inputs);
+  }
+
+  /// Rebind links to the first retained occurrence of their destination.
+  /// The caller rewrites the amended file to discard superseded objects.
+  Future<bool> restoreSplitLinks(File output, List<int> selection) {
+    final targets = <int, int>{};
+    final sourceLinks = <int, List<_MergeLink>>{};
+    for (final link in _links) {
+      (sourceLinks[link.page] ??= []).add(link);
+    }
+    for (final (index, source) in selection.indexed) {
+      targets.putIfAbsent(source, () => index);
+    }
+    final links = [
+      for (final (index, source) in selection.indexed)
+        for (final link in sourceLinks[source] ?? const <_MergeLink>[])
+          (
+            page: index,
+            annotation: link.annotation,
+            target: targets[link.target],
+            view: link.view,
+          ),
+    ];
+    return _restoreLinks(output, [
+      PdfMergeLayout._(selection.length, const {}, links),
+    ], discardOmittedPages: true);
+  }
+
+  static Future<bool> _restoreLinks(
+    File output,
+    List<PdfMergeLayout> inputs, {
+    bool discardOmittedPages = false,
+  }) async {
     final pdf = await PdfRewriteInspection.read(output);
     final pages = _pages(pdf);
     if (pages.length !=
@@ -93,6 +127,7 @@ class PdfMergeLayout {
       _unverifiable();
     }
     final changed = <_Reference, _Dictionary>{};
+    final pruned = <_Reference, Object>{};
     var offset = 0;
     for (final input in inputs) {
       for (final link in input._links) {
@@ -103,13 +138,17 @@ class PdfMergeLayout {
         if (annotation is! _Dictionary || annotation['/Subtype'] != '/Link') {
           _unverifiable();
         }
-        final destination = [
-          pages[offset + link.target].reference,
-          ...link.view,
-        ];
+        final target = link.target;
+        final destination = target == null
+            ? null
+            : [pages[offset + target].reference, ...link.view];
         final updated = {...annotation};
         final action = pdf._resolve(annotation['/A']);
-        if (annotation['/Dest'] == null &&
+        if (destination == null) {
+          updated.remove('/Dest');
+          if (action is _Dictionary && action['/S'] == '/GoTo')
+            updated.remove('/A');
+        } else if (annotation['/Dest'] == null &&
             action is _Dictionary &&
             action['/S'] == '/GoTo') {
           updated['/A'] = {...action, '/D': destination};
@@ -129,7 +168,50 @@ class PdfMergeLayout {
       }
       offset += input.pageCount;
     }
-    await _append(output, pdf, changed);
+    if (discardOmittedPages) {
+      final retained = pages.map((page) => page.reference).toSet();
+      final omitted = <_Reference>{};
+      for (final entry in pdf._objects.entries) {
+        final object = entry.value.value;
+        if (object is _Dictionary &&
+            object['/Type'] == '/Page' &&
+            !retained.contains(entry.key)) {
+          omitted.add(entry.key);
+        }
+      }
+      if (omitted.isNotEmpty) {
+        for (final entry in pdf._objects.entries) {
+          if (entry.value.stream || omitted.contains(entry.key)) continue;
+          final object = changed[entry.key] ?? entry.value.value;
+          final updated = _withoutOmittedPages(object, omitted);
+          if (!identical(updated, object)) pruned[entry.key] = updated;
+        }
+      }
+    }
+    if (changed.isEmpty && pruned.isEmpty) return false;
+    await _append(output, pdf, {...changed, ...pruned});
+    return true;
+  }
+
+  static Object _withoutOmittedPages(Object value, Set<_Reference> omitted) {
+    if (value is _Reference && omitted.contains(value)) return 'null';
+    if (value is List<Object>) {
+      final updated = value
+          .map((item) => _withoutOmittedPages(item, omitted))
+          .toList();
+      return updated.indexed.any((item) => !identical(item.$2, value[item.$1]))
+          ? updated
+          : value;
+    }
+    if (value is _Dictionary) {
+      final updated = <String, Object>{};
+      for (final entry in value.entries) {
+        final resolved = _withoutOmittedPages(entry.value, omitted);
+        if (!identical(entry.value, resolved)) updated[entry.key] = resolved;
+      }
+      if (updated.isNotEmpty) return {...value, ...updated};
+    }
+    return value;
   }
 
   static Set<String> _rootDefaults(PdfRewriteInspection pdf) {
@@ -231,7 +313,7 @@ class PdfMergeLayout {
     const inheritable = ['/Resources', '/MediaBox', '/CropBox', '/Rotate'];
 
     void visit(Object? reference, _Dictionary inherited, int depth) {
-      if (depth > 128 || reference is! _Reference || !visited.add(reference)) {
+      if (depth > 128 || reference is! _Reference) {
         _unverifiable();
       }
       final dictionary = pdf._resolve(reference);
@@ -244,6 +326,7 @@ class PdfMergeLayout {
             key: inherited[key]!,
       };
       if (dictionary['/Type'] == '/Pages') {
+        if (!visited.add(reference)) _unverifiable();
         final kids = pdf._resolve(dictionary['/Kids']);
         if (kids is! List<Object>) _unverifiable();
         for (final kid in kids) {
@@ -281,7 +364,7 @@ class PdfMergeLayout {
   static Future<void> _append(
     File output,
     PdfRewriteInspection pdf,
-    Map<_Reference, _Dictionary> updated,
+    Map<_Reference, Object> updated,
   ) async {
     final writer = await output.open(mode: FileMode.append);
     try {

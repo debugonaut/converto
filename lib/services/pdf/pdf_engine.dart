@@ -554,35 +554,15 @@ class PdfEngine {
         await checkpoint?.call();
         final file = files[index];
         if (!preservePageFeatures) return file;
-        final patched = File(
-          p.join(candidate.parent.path, 'page-keys-$index.pdf'),
+        final prepared = await _withMergeSource(
+          file,
+          () => _preparePageLayout(
+            file,
+            candidate.parent,
+            index,
+            defaultsToOverride: layouts.firstOrNull?.rootDefaults ?? const {},
+          ),
         );
-        final defaultsToOverride =
-            layouts.firstOrNull?.rootDefaults ?? const <String>{};
-        final prepared = await _withMergeSource(file, () async {
-          try {
-            return await PdfMergeLayout.prepare(
-              file,
-              patched,
-              defaultsToOverride: defaultsToOverride,
-            );
-          } on ArgumentError {
-            final normalized = File(
-              p.join(candidate.parent.path, 'source-$index.pdf'),
-            );
-            final editor = await _instance.edit(FileSource(file));
-            try {
-              await _writeAtomically(normalized, (sink) => editor.save(sink));
-            } finally {
-              await editor.dispose();
-            }
-            return PdfMergeLayout.prepare(
-              normalized,
-              patched,
-              defaultsToOverride: defaultsToOverride,
-            );
-          }
-        });
         layouts.add(prepared.layout);
         return prepared.input;
       }
@@ -618,6 +598,35 @@ class PdfEngine {
     });
     onProgress?.call(1.0);
     return output;
+  }
+
+  static Future<({PdfMergeLayout layout, File input})> _preparePageLayout(
+    File file,
+    Directory stage,
+    int index, {
+    Set<String> defaultsToOverride = const {},
+  }) async {
+    final patched = File(p.join(stage.path, 'page-keys-$index.pdf'));
+    try {
+      return await PdfMergeLayout.prepare(
+        file,
+        patched,
+        defaultsToOverride: defaultsToOverride,
+      );
+    } on ArgumentError {
+      final normalized = File(p.join(stage.path, 'source-$index.pdf'));
+      final editor = await _instance.edit(FileSource(file));
+      try {
+        await _writeAtomically(normalized, (sink) => editor.save(sink));
+      } finally {
+        await editor.dispose();
+      }
+      return PdfMergeLayout.prepare(
+        normalized,
+        patched,
+        defaultsToOverride: defaultsToOverride,
+      );
+    }
   }
 
   static Future<T> _withMergeSource<T>(
@@ -921,87 +930,155 @@ class PdfEngine {
     }
   }
 
-  /// Splits a PDF into chunks of [every] pages.
-  static Future<List<File>> splitEvery({
+  /// Publishes the entire split only after every part is complete.
+  static Future<List<File>> split({
     required File sourceFile,
-    int every = 1,
+    int? every,
+    String? expression,
+    int? maxBytes,
+    bool combineRanges = false,
+    bool allowOversizedPages = false,
     String? outputDirectory,
     void Function(double progress)? onProgress,
+    Future<void> Function()? checkpoint,
   }) async {
-    if (every < 1) {
-      throw ArgumentError('Pages per part must be at least 1.');
+    if ([every, expression, maxBytes].whereType<Object>().length > 1) {
+      throw ArgumentError(
+        'Choose one split mode: page count, ranges, or size.',
+      );
     }
-
+    if (combineRanges && expression == null) {
+      throw ArgumentError('Select page ranges to combine into one PDF.');
+    }
+    if (allowOversizedPages && maxBytes == null) {
+      throw ArgumentError(
+        'Keeping oversized pages applies only to size splits.',
+      );
+    }
+    final count = every ?? 1;
+    if (count < 1) throw ArgumentError('Pages per part must be at least 1.');
+    if (maxBytes != null && maxBytes < 1) {
+      throw ArgumentError('Size limit must be at least 1 byte.');
+    }
     final total = await pageCount(sourceFile);
-    final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
+    if (total == 0) throw ArgumentError('The PDF has no pages to split.');
+    final groups = expression == null
+        ? null
+        : parsePageGroups(expression, total);
     final directory = await _resolveDirectory(outputDirectory);
+    final stage = await directory.createTemp('.converto-split-');
     final parts = <File>[];
-
+    final published = <File>[];
     try {
-      for (var start = 0; start < total; start += every) {
-        final end = (start + every).clamp(0, total);
-        final output = File(
-          FileUtils.getUniqueFilePath(
-            directory.path,
-            '${base}_part${parts.length + 1}.pdf',
-          ),
+      await checkpoint?.call();
+      final prepared = await _preparePageLayout(sourceFile, stage, 0);
+      final input = FileSource(prepared.input);
+
+      Future<void> writePart(File file, List<int> pages) async {
+        await checkpoint?.call();
+        await _writeAtomically(
+          file,
+          (sink) => _instance.extractPages(input, sink, pages: pages),
         );
-        await _writeAtomically(output, (sink) async {
-          await _instance.extractPages(
-            FileSource(sourceFile),
-            sink,
-            pages: List.generate(end - start, (i) => start + i),
-          );
-        });
-        parts.add(output);
-        onProgress?.call(end / total);
+        if (await prepared.layout.restoreSplitLinks(file, pages)) {
+          final editor = await _instance.edit(FileSource(file));
+          final cleaned = File(p.join(stage.path, 'rewritten.pdf'));
+          try {
+            await _writeAtomically(cleaned, (sink) => editor.save(sink));
+          } finally {
+            await editor.dispose();
+          }
+          await cleaned.rename(file.path);
+        }
       }
-    } catch (_) {
-      _deleteFiles(parts);
-      rethrow;
-    }
 
-    return parts;
-  }
+      File nextPart() =>
+          File(p.join(stage.path, 'part-${parts.length + 1}.pdf'));
+      Future<void> savePart(List<int> pages) async {
+        final part = nextPart();
+        await writePart(part, pages);
+        parts.add(part);
+      }
 
-  /// Splits by a one-based expression such as `1-3, 5, 8-10`.
-  /// Each comma-separated group becomes its own PDF.
-  static Future<List<File>> splitExpression({
-    required File sourceFile,
-    required String expression,
-    String? outputDirectory,
-    void Function(double progress)? onProgress,
-  }) async {
-    final total = await pageCount(sourceFile);
-    final groups = parsePageGroups(expression, total);
-    final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
-    final directory = await _resolveDirectory(outputDirectory);
-    final parts = <File>[];
+      if (groups != null) {
+        if (combineRanges) {
+          await savePart(groups.expand((group) => group).toList());
+        } else {
+          for (final pages in groups) {
+            await savePart(pages);
+            onProgress?.call(parts.length / groups.length * .95);
+          }
+        }
+      } else if (maxBytes != null) {
+        final probe = File(p.join(stage.path, 'probe.pdf'));
+        final average = math.max((await sourceFile.length()) / total, 1);
+        var start = 0;
+        while (start < total) {
+          final part = nextPart();
+          List<int> pages(int n) => List.generate(n, (i) => start + i);
+          Future<bool> fits(int n) async {
+            await writePart(probe, pages(n));
+            if (await probe.length() > maxBytes) return false;
+            await probe.rename(part.path);
+            return true;
+          }
 
-    try {
-      for (final pages in groups) {
-        final output = File(
-          FileUtils.getUniqueFilePath(
-            directory.path,
-            '${base}_part${parts.length + 1}.pdf',
-          ),
+          var low = 1, high = total - start, best = 0;
+          final estimate = (maxBytes / average).floor().clamp(low, high);
+          if (await fits(estimate)) {
+            best = estimate;
+            low = estimate + 1;
+          } else {
+            high = estimate - 1;
+          }
+          while (low <= high) {
+            final middle = (low + high) ~/ 2;
+            if (await fits(middle)) {
+              best = middle;
+              low = middle + 1;
+            } else {
+              high = middle - 1;
+            }
+          }
+          if (best == 0) {
+            if (!allowOversizedPages) {
+              throw ArgumentError(
+                'Page ${start + 1} cannot fit in $maxBytes bytes. Increase the size limit.',
+              );
+            }
+            best = 1;
+            await writePart(part, pages(best));
+          }
+          parts.add(part);
+          start += best;
+          onProgress?.call(start / total * .95);
+        }
+      } else {
+        for (var start = 0; start < total;) {
+          final length = math.min(count, total - start);
+          await savePart(List.generate(length, (i) => start + i));
+          start += length;
+          onProgress?.call(start / total * .95);
+        }
+      }
+
+      await checkpoint?.call();
+      final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
+      for (final (index, part) in parts.indexed) {
+        final path = FileUtils.getUniqueFilePath(
+          directory.path,
+          '${base}_part${index + 1}.pdf',
         );
-        await _writeAtomically(output, (sink) async {
-          await _instance.extractPages(
-            FileSource(sourceFile),
-            sink,
-            pages: pages,
-          );
-        });
-        parts.add(output);
-        onProgress?.call(parts.length / groups.length);
+        published.add(part.renameSync(path));
       }
+      onProgress?.call(1);
+      return published;
     } catch (_) {
-      _deleteFiles(parts);
+      _deleteFiles(published);
       rethrow;
+    } finally {
+      await stage.delete(recursive: true);
     }
-
-    return parts;
   }
 
   /// The file-only API remains available to existing engine callers.
@@ -1470,103 +1547,6 @@ class PdfEngine {
       suffix: 'pages-removed',
       onProgress: onProgress,
     );
-  }
-
-  /// Splits so every part stays at or under [maxBytes].
-  ///
-  /// It probes candidate page counts with the engine before writing, so a
-  /// single oversized page still becomes its own part.
-  static Future<List<File>> splitBySize({
-    required File sourceFile,
-    required int maxBytes,
-    bool allowOversizedPages = false,
-    String? outputDirectory,
-    void Function(double progress)? onProgress,
-  }) async {
-    if (maxBytes < 1) {
-      throw ArgumentError('Size limit must be at least 1 byte.');
-    }
-
-    final total = await pageCount(sourceFile);
-    final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
-    final directory = await _resolveDirectory(outputDirectory);
-    final parts = <File>[];
-
-    try {
-      var start = 0;
-      while (start < total) {
-        final remaining = total - start;
-        // Seed the search with the average bytes per page. Most PDFs have a
-        // fairly even page size, so this lands close to the answer and cuts
-        // the number of trial extractions sharply.
-        final averageBytes = sourceFile.lengthSync() / math.max(total, 1);
-        final estimate = (maxBytes / math.max(averageBytes, 1)).floor().clamp(
-          1,
-          remaining,
-        );
-
-        Future<bool> fits(int count) async {
-          final counter = _CountingSink();
-          await _instance.extractPages(
-            FileSource(sourceFile),
-            counter,
-            pages: List.generate(count, (i) => start + i),
-          );
-          return counter.length <= maxBytes;
-        }
-
-        var low = 1;
-        var high = remaining;
-        var best = 0;
-        if (await fits(estimate)) {
-          best = estimate;
-          low = estimate + 1;
-        } else {
-          high = estimate - 1;
-        }
-        while (low <= high) {
-          final middle = (low + high) ~/ 2;
-          if (await fits(middle)) {
-            best = middle;
-            low = middle + 1;
-          } else {
-            high = middle - 1;
-          }
-        }
-
-        if (best == 0) {
-          if (allowOversizedPages) {
-            best = 1;
-          } else {
-            throw ArgumentError(
-              'Page ${start + 1} cannot fit in $maxBytes bytes. Increase --size.',
-            );
-          }
-        }
-
-        final output = File(
-          FileUtils.getUniqueFilePath(
-            directory.path,
-            '${base}_part${parts.length + 1}.pdf',
-          ),
-        );
-        await _writeAtomically(output, (sink) async {
-          await _instance.extractPages(
-            FileSource(sourceFile),
-            sink,
-            pages: List.generate(best, (i) => start + i),
-          );
-        });
-        parts.add(output);
-        start += best;
-        onProgress?.call(start / total);
-      }
-    } catch (_) {
-      _deleteFiles(parts);
-      rethrow;
-    }
-
-    return parts;
   }
 
   /// Writes `Page X of N` in the bottom-right corner of every page.
@@ -2458,11 +2438,4 @@ class PdfRedactResult {
 
   final File file;
   final int matches;
-}
-
-class _CountingSink implements DataSink {
-  int length = 0;
-
-  @override
-  void write(Uint8List chunk) => length += chunk.length;
 }

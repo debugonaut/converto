@@ -263,6 +263,7 @@ converto scan-pdf report.pdf photo.png --mode grayscale --dpi 200 -o scanned.pdf
 converto pdf2img report.pdf --to png --dpi 150 --output pages/
 converto pdf2img report.pdf --extract --output images/
 converto split report.pdf --every 10 --output parts/
+converto split report.pdf --pages "5,1-3" --combine --output selected/
 
 # Extract selected pages and add a watermark.
 converto extract report.pdf --pages 3,1 --output selected.pdf
@@ -336,6 +337,8 @@ Use slash names inside the interactive shell. Use the argv name after `converto`
 | `/help` | `help` | Discover commands |
 | `/clear` | — | Clear and redraw the terminal header |
 | `/exit` | — | End the interactive session |
+
+With `split --pages`, each comma-separated group becomes a PDF. Add `--combine` to save all selected pages in one PDF in the specified order. A size split stops if a single page exceeds the limit. Add `--allow-oversized` to keep that page in its own part and report its size exception. The same flags work with `/split`.
 
 Multiple images converted to PDF become one PDF by default. Use `--separate` to save a PDF for each input and give `--output` a directory. Word conversion uses LibreOffice when installed. The built-in DOCX conversion covers text, basic tables, and explicit page breaks.
 

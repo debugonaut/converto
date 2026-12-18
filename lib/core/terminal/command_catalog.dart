@@ -93,8 +93,8 @@ const List<SlashCommandItem> convertoCommands = [
   ),
   SlashCommandItem(
     command: '/split',
-    args: '<pdf> [--every N]',
-    desc: 'Split by pages, ranges, or size',
+    args: '<pdf> [options]',
+    desc: 'Split by count, ranges, or size. Use --combine for one PDF',
     requiresArgs: true,
     group: CommandGroup.organize,
   ),

@@ -801,7 +801,7 @@ class _ToolWorkspaceState extends State<ToolWorkspace> {
             extension: _extension,
             enabled: !_filesLocked,
             numbered:
-                _id == ToolId.split ||
+                (_id == ToolId.split && _values['splitMode'] != 'selection') ||
                 _id == ToolId.pdfImages ||
                 (_id == ToolId.convert &&
                     widget.paths.any(
