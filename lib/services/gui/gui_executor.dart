@@ -235,7 +235,7 @@ class GuiExecutor {
           );
           String destination([String? ext]) => p.join(
             folder.path,
-            '${base}_${request.tool.name}.${ext ?? 'pdf'}',
+            '${base}_${request.tool == ToolId.scanPdf ? 'scanned' : request.tool.name}.${ext ?? 'pdf'}',
           );
           void progress(double v) => onProgress?.call(
             combinePages

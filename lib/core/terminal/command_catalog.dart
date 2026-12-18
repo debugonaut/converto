@@ -41,6 +41,13 @@ const List<SlashCommandItem> convertoCommands = [
     group: CommandGroup.convert,
   ),
   SlashCommandItem(
+    command: '/scan-pdf',
+    args: '<files...> [--mode] [-o file]',
+    desc: 'Create one image-only PDF',
+    requiresArgs: true,
+    group: CommandGroup.convert,
+  ),
+  SlashCommandItem(
     command: '/pdf2img',
     args: '<pdf> [fmt] [dpi]',
     desc: 'Render pages or extract embedded images',

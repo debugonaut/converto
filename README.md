@@ -4,9 +4,9 @@
 
 Converto is a local file conversion toolkit for documents, images, spreadsheets, presentations, and PDFs. Use ordinary terminal commands, open the interactive slash-command menu, or drop file paths into the terminal. Files are processed on your device, with no upload service, account, or telemetry client.
 
-The CLI has **25 operations**, **21 registered source extensions**, and **114 tested source/target pairs**. Native builds and automated verification run on **macOS arm64, Windows x64, and Linux x64**. Native macOS, Windows and Linux app previews add a searchable tool hub and focused workspaces on top of the same local engine.
+The CLI has **26 operations**, **21 registered source extensions**, and **114 tested source/target pairs**. Native builds and automated verification run on **macOS arm64, Windows x64, and Linux x64**. Native macOS, Windows and Linux app previews add a searchable tool hub and focused workspaces on top of the same local engine.
 
-[Installation](#installation) · [Usage](#usage) · [Operations](#all-25-operations) · [Formats](#supported-formats) · [Architecture](#architecture) · [Analytics](#verified-analytics) · [Development](#development-and-verification)
+[Installation](#installation) · [Usage](#usage) · [Operations](#all-31-operations) · [Formats](#supported-formats) · [Architecture](#architecture) · [Analytics](#verified-analytics) · [Development](#development-and-verification)
 
 ## The eight cornerstones
 
@@ -255,8 +255,12 @@ converto convert "budget.xlsx" --to csv --output budget.csv
 # Merge PDFs and images in the specified order.
 converto merge first.pdf photo.png last.pdf --output combined.pdf
 
+# Create one scanned PDF in input order.
+converto scan-pdf report.pdf photo.png --mode grayscale --dpi 200 -o scanned.pdf
+
 # Export every PDF page, or split into groups of ten pages.
 converto pdf2img report.pdf --to png --dpi 150 --output pages/
+converto pdf2img report.pdf --extract --output images/
 converto split report.pdf --every 10 --output parts/
 
 # Extract selected pages and add a watermark.
@@ -277,7 +281,9 @@ The parser accepts quoted paths, macOS shell escapes, Windows drive/UNC paths an
 ```text
 /convert "report notes.txt" --to pdf --output report.pdf
 /merge "first report.pdf" "photo.png" --output combined.pdf
+/scan-pdf "first report.pdf" "photo.png" --mode black-and-white --threshold 65 -o scanned.pdf
 /pdf2img "report.pdf" --to png --dpi 150 --output pages/
+/pdf2img "report.pdf" --extract --output images/
 /help
 ```
 
@@ -291,14 +297,15 @@ Originals are retained by default. An explicitly selected existing destination i
 
 Conversion history is local JSON, not remote analytics. It contains filenames, paths, formats, sizes, and timestamps, not passwords. Disabling new history writes does not delete earlier history.
 
-## All 30 operations
+## All 31 operations
 
 Use slash names inside the interactive shell. Use the argv name after `converto`; `recent`, `clear`, and `exit` are shell-only actions. Per-command flags are available through `converto <command> --help`.
 
 | Slash command | argv command | Purpose |
 |---|---|---|
 | `/convert` | `convert` | Convert a supported file or batch |
-| `/pdf2img` | `pdf2img` | Export every PDF page as PNG/JPG/JPEG/WebP |
+| `/scan-pdf` | `scan-pdf` | Scan PDFs, images, or supported documents into one image-only PDF |
+| `/pdf2img` | `pdf2img` | Render every page as PNG/JPG/JPEG/WebP or extract embedded images |
 | `/pdf2text` | `pdf2text` | Extract PDF text, Markdown, or HTML |
 | `/pdf2html` | `pdf2html` | Convert to styled HTML; `--layout` embeds exact page images |
 | `/ocr` | `ocr` | OCR scans with local Tesseract; optional searchable PDF |
@@ -312,7 +319,7 @@ Use slash names inside the interactive shell. Use the argv name after `converto`
 | `/watermark` | `watermark` | Stamp text on PDF pages |
 | `/page-numbers` | `page-numbers` | Add Page X of N numbering |
 | `/crop` | `crop` | Trim PDF margins in points |
-| `/compress` | `compress` | Compress a PDF, retaining the original if the result grows |
+| `/compress` | `compress` | Compress one PDF with screen, ebook, print, or lossless presets |
 | `/redact` | `redact` | Remove matching PDF text spans |
 | `/repair` | `repair` | Rebuild a damaged PDF; optional sanitize |
 | `/pdfa` | `pdfa` | Generate PDF/A output; conformance validation remains pending |
@@ -327,6 +334,10 @@ Use slash names inside the interactive shell. Use the argv name after `converto`
 | `/help` | `help` | Discover commands |
 | `/clear` | — | Clear and redraw the terminal header |
 | `/exit` | — | End the interactive session |
+
+Use `converto compress input.pdf --level ebook --output smaller.pdf` or `/compress input.pdf ebook -o smaller.pdf` in the interactive shell. Both commands report before and after file sizes and explain when they save the original. Use `lossless` to keep image pixels intact. Signed, tagged, and readable encrypted PDFs keep their original bytes.
+
+`scan-pdf` defaults to grayscale, 120% contrast, 0% brightness, a 60% black and white cutoff, and 150 DPI. Use `--contrast`, `--brightness`, and `--threshold` with percentages expressed as numbers. The output defaults to `source_scanned.pdf` for one input or `scanned.pdf` for multiple inputs. An occupied name receives a numbered suffix, including when you pass `-o`.
 
 ## Supported formats
 

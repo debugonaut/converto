@@ -5,12 +5,14 @@ import 'dart:math' as math;
 typedef _Reference = ({int object, int generation});
 typedef _Dictionary = Map<String, Object>;
 typedef _PdfObject = ({Object value, bool stream});
+typedef ScanPageSize = ({double width, double height, double unit});
 
 /// Inspects object headers in the pinned engine's classic full rewrite.
 /// Xref offsets let us skip image, attachment and page-content stream bytes.
 class PdfRewriteInspection {
-  PdfRewriteInspection._(this._objects);
+  PdfRewriteInspection._(this._objects, this._trailer);
   final Map<_Reference, _PdfObject> _objects;
+  final _Dictionary _trailer;
   static const _maxHeader = 4 * 1024 * 1024;
 
   /// Restore the source Info reference that pdf_manipulator 5.0.1's full
@@ -205,6 +207,10 @@ class PdfRewriteInspection {
       if (!table.startsWith('trailer', cursor) || locations.isEmpty) {
         _unverifiable();
       }
+      final trailer = _ObjectParser(
+        table.substring(cursor + 'trailer'.length),
+      ).value();
+      if (trailer is! _Dictionary) _unverifiable();
       locations.sort((left, right) => left.$2.compareTo(right.$2));
 
       final objects = <_Reference, _PdfObject>{};
@@ -239,10 +245,70 @@ class PdfRewriteInspection {
           }
         }
       }
-      return PdfRewriteInspection._(objects);
+      return PdfRewriteInspection._(objects, trailer);
+    } on _IncompleteHeader {
+      _unverifiable();
     } finally {
       await input.close();
     }
+  }
+
+  /// Page sizes in page-tree order, before applying the page rotation.
+  /// The renderer uses the intersection of MediaBox and CropBox.
+  List<ScanPageSize> scanPageSizes() {
+    if (_trailer.containsKey('/Prev') || _trailer.containsKey('/XRefStm')) {
+      _unverifiable();
+    }
+    final root = _resolve(_trailer['/Root']);
+    if (root is! _Dictionary) _unverifiable();
+    final sizes = <ScanPageSize>[];
+    final visited = <Object>{};
+
+    List<double> box(Object? raw) {
+      final values = _resolve(raw);
+      if (values is! List<Object> || values.length != 4) _unverifiable();
+      return values.map((value) {
+        final coordinate = double.tryParse('${_resolve(value)}');
+        if (coordinate == null || !coordinate.isFinite) _unverifiable();
+        return coordinate;
+      }).toList();
+    }
+
+    void walk(Object? ref, Object? media, Object? crop, int depth) {
+      if (depth > 128 || ref is! _Reference || !visited.add(ref))
+        _unverifiable();
+      final node = _resolve(ref);
+      if (node is! _Dictionary) _unverifiable();
+      media = node['/MediaBox'] ?? media;
+      crop = node['/CropBox'] ?? crop;
+      if (node['/Type'] == '/Pages') {
+        final kids = _resolve(node['/Kids']);
+        if (kids is! List<Object>) _unverifiable();
+        for (final kid in kids) {
+          walk(kid, media, crop, depth + 1);
+        }
+        return;
+      }
+      if (node['/Type'] != '/Page') _unverifiable();
+      final outer = box(media);
+      final inner = crop == null ? outer : box(crop);
+      final left = math.max(outer[0], inner[0]);
+      final bottom = math.max(outer[1], inner[1]);
+      final right = math.min(outer[2], inner[2]);
+      final top = math.min(outer[3], inner[3]);
+      final unit = double.tryParse('${_resolve(node['/UserUnit']) ?? 1}');
+      if (unit == null || !unit.isFinite || unit <= 0) _unverifiable();
+      final overlaps = right > left && top > bottom;
+      final width = (overlaps ? right - left : outer[2] - outer[0]) * unit;
+      final height = (overlaps ? top - bottom : outer[3] - outer[1]) * unit;
+      if (width <= 0 || height <= 0 || !width.isFinite || !height.isFinite) {
+        _unverifiable();
+      }
+      sizes.add((width: width, height: height, unit: unit));
+    }
+
+    walk(root['/Pages'], null, null, 0);
+    return sizes;
   }
 
   bool containsAnyName(Set<String> names) {
