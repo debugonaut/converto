@@ -70,6 +70,48 @@ void main() {
     expect(p.basename(result.outputs.single), 'Combined.pdf');
     expect(await PdfEngine.pageCount(File(result.outputs.single)), 4);
   });
+
+  test('merge cancellation leaves the output folder empty', () async {
+    final original = pdf.readAsBytesSync();
+    var cancelled = false;
+    await expectLater(
+      GuiExecutor.run(
+        GuiRequest(
+          tool: ToolId.merge,
+          paths: [pdf.path, pdf.path, image.path],
+          outputDirectory: '${scratch.path}/out',
+        ),
+        onProgress: (progress, _) => cancelled = progress > .5,
+        isCancelled: () => cancelled,
+      ),
+      throwsA(isA<GuiCancelled>()),
+    );
+    expect(Directory('${scratch.path}/out').listSync(), isEmpty);
+    expect(pdf.readAsBytesSync(), original);
+  });
+
+  test(
+    'merge failure identifies a corrupt later input and preserves results',
+    () async {
+      final bad = File('${scratch.path}/bad.pdf')
+        ..writeAsStringSync('Invalid PDF');
+      final folder = Directory('${scratch.path}/out')..createSync();
+      final existing = File('${folder.path}/merged.pdf')
+        ..writeAsStringSync('keep');
+      await expectLater(
+        run(ToolId.merge, [pdf.path, image.path, bad.path]),
+        throwsA(
+          isA<GuiInputFailure>().having(
+            (error) => error.sourcePath,
+            'source',
+            bad.path,
+          ),
+        ),
+      );
+      expect(folder.listSync().map((file) => file.path), [existing.path]);
+      expect(existing.readAsStringSync(), 'keep');
+    },
+  );
   test(
     'image PDF conversion combines every image in selection order',
     () async {

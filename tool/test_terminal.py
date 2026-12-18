@@ -116,10 +116,10 @@ def main():
             # A newly dropped command must survive the one-key action prompt.
             s.send(b'/exit\r' if followup else b'\r/exit\r')
             s.exit()
-            merged=list(output.glob('merged_*.pdf'))
-            assert merged,'Missing merge result'
-            with pymupdf.open(merged[-1]) as doc:assert len(doc)==2
-            for f in merged:f.unlink()
+            merged = output / 'converted' / 'merged.pdf'
+            with pymupdf.open(merged) as doc:
+                assert len(doc) == 2
+            merged.unlink()
         else:
             target=output/'pasted.pdf'
             command=f'/convert "{source}" pdf -o "{target}"'

@@ -251,7 +251,7 @@ class InteractiveShell {
     }
     if (target == 'pdf' || (target == null && !interactive)) {
       if (files.every(FileOperations.canMerge))
-        return _executeMergeFiles(files, outputPath: outputPath);
+        return executeMergeFiles(files, outputPath: outputPath);
       return batchConvert(
         files,
         target ?? 'pdf',
@@ -301,7 +301,7 @@ class InteractiveShell {
     if (explicitTarget != null) {
       if (explicitTarget == 'pdf' && allImagesOrPdfs) {
         // Merge them into PDF
-        await _executeMergeFiles(files);
+        await executeMergeFiles(files);
       } else {
         // Batch convert each
         await batchConvert(files, explicitTarget);
@@ -330,7 +330,7 @@ class InteractiveShell {
       final choice =
           (await SlashPrompt.readPlainLine())?.trim().toLowerCase() ?? '';
       if (choice.isEmpty || choice == '1' || choice == 'merge') {
-        await _executeMergeFiles(files);
+        await executeMergeFiles(files);
       } else {
         stdout.write(
           '${TerminalUI.style("Target format for all files (e.g. webp, png, pdf):", TerminalUI.bold)} ',
@@ -403,7 +403,7 @@ class InteractiveShell {
               FileCategory.image,
         );
         if (allImages) {
-          await _executeMergeFiles(supportedFiles);
+          await executeMergeFiles(supportedFiles);
           return;
         }
       }
@@ -440,7 +440,7 @@ class InteractiveShell {
       final choice =
           (await SlashPrompt.readPlainLine())?.trim().toLowerCase() ?? '';
       if (choice.isEmpty || choice == '1' || choice == 'merge') {
-        await _executeMergeFiles(supportedFiles);
+        await executeMergeFiles(supportedFiles);
       } else {
         stdout.write(
           '${TerminalUI.style("Target format (e.g. webp, png, jpg):", TerminalUI.bold)} ',
@@ -464,12 +464,17 @@ class InteractiveShell {
     }
   }
 
-  static Future<bool> _executeMergeFiles(
+  static Future<bool> executeMergeFiles(
     List<File> files, {
     String? outputPath,
+    bool offerActions = true,
   }) async {
-    outputPath ??= 'merged_${DateTime.now().millisecondsSinceEpoch}.pdf';
-    TerminalUI.step('Merging ${files.length} files into $outputPath ...');
+    if (files.length < 2) {
+      exitCode = 1;
+      TerminalUI.error('Merge requires at least two input files.');
+      return false;
+    }
+    TerminalUI.step('Merging ${files.length} files in order ...');
     final stopwatch = Stopwatch()..start();
 
     try {
@@ -485,15 +490,11 @@ class InteractiveShell {
         'Merged ${files.length} files into PDF!',
         elapsedMs: stopwatch.elapsedMilliseconds,
       );
-      await _printSavedFiles([result]);
+      await _printSavedFiles([result], offerActions: offerActions);
       return true;
     } catch (e) {
       exitCode = 1;
-      TerminalUI.error(
-        'Merge failed: $e',
-        hint:
-            'The bundled PDF engine handles merges locally; no external tools needed.',
-      );
+      TerminalUI.error('Merge failed: ${PdfEngine.errorMessage(e)}');
       return false;
     }
   }
@@ -520,7 +521,10 @@ class InteractiveShell {
     final actions = [
       ..._actionsFor(category),
       if (category == FileCategory.pdf || targets.contains('pdf'))
-        const _FileAction('Create scanned PDF (grayscale)', _FileActionKind.scanPdf),
+        const _FileAction(
+          'Create scanned PDF (grayscale)',
+          _FileActionKind.scanPdf,
+        ),
     ];
     stdout.writeln(
       TerminalUI.style('What do you want to do?', TerminalUI.bold),
@@ -551,7 +555,7 @@ class InteractiveShell {
           defaultTarget: category == FileCategory.pdf ? 'png' : 'pdf',
         );
       case _FileActionKind.merge:
-        return _promptMerge(file, isPdf: category == FileCategory.pdf);
+        return _promptMerge(file);
       case _FileActionKind.split:
         return _promptSplit(file);
       case _FileActionKind.compress:
@@ -579,7 +583,7 @@ class InteractiveShell {
             'Convert or export to another format',
             _FileActionKind.convert,
           ),
-          _FileAction('Merge with other PDFs', _FileActionKind.merge),
+          _FileAction('Merge with PDFs or images', _FileActionKind.merge),
           _FileAction('Split or extract pages', _FileActionKind.split),
           _FileAction('Compress to a smaller PDF', _FileActionKind.compress),
           _FileAction('Apply a text watermark', _FileActionKind.watermark),
@@ -590,10 +594,7 @@ class InteractiveShell {
         return const [
           _FileAction('Convert to another format', _FileActionKind.convert),
           _FileAction('Edit (rotate / compress)', _FileActionKind.editImage),
-          _FileAction(
-            'Merge into a PDF with other images',
-            _FileActionKind.merge,
-          ),
+          _FileAction('Merge with PDFs or images', _FileActionKind.merge),
           _FileAction('Show file details', _FileActionKind.details),
         ];
       case FileCategory.document:
@@ -628,49 +629,15 @@ class InteractiveShell {
     return result != null;
   }
 
-  static Future<bool> _promptMerge(File file, {required bool isPdf}) async {
-    final noun = isPdf ? 'PDF' : 'image';
+  static Future<bool> _promptMerge(File file) async {
     stdout.write(
-      '${TerminalUI.style('Add more ${noun}s to merge', TerminalUI.bold)} '
+      '${TerminalUI.style('Add PDFs or images to merge', TerminalUI.bold)} '
       '(space-separated paths, or drop them here): ',
     );
     final input = (await SlashPrompt.readPlainLine())?.trim() ?? '';
     if (input.isEmpty) return false;
 
-    final extras = _tokenize(input).map((path) => File(path)).toList();
-    final missing = extras.where((f) => !f.existsSync()).toList();
-    if (missing.isNotEmpty) {
-      TerminalUI.error(
-        'File not found: "${missing.first.path}"',
-        hint: 'Tip: drag & drop the files into this window.',
-      );
-      return false;
-    }
-
-    final imageExtensions = {
-      'png',
-      'jpg',
-      'jpeg',
-      'webp',
-      'bmp',
-      'gif',
-      'tiff',
-      'ico',
-    };
-    final files = [file, ...extras];
-    final invalid = files.where((f) {
-      final ext = FileUtils.getExtension(f.path);
-      return isPdf ? ext != 'pdf' : !imageExtensions.contains(ext);
-    }).toList();
-    if (invalid.isNotEmpty) {
-      TerminalUI.error(
-        'Cannot merge ${FileUtils.getFileName(invalid.first.path)} into this $noun group.',
-        hint: 'Keep all files in the same family (all PDFs or all images).',
-      );
-      return false;
-    }
-
-    return _executeMergeFiles(files);
+    return executeMergeFiles([file, ..._tokenize(input).map(File.new)]);
   }
 
   static Future<bool> _promptSplit(File file) async {
@@ -920,52 +887,26 @@ class InteractiveShell {
   }
 
   static Future<void> _parseMergeCommand(String args) async {
-    final tokens = _tokenize(args);
-    List<String> filePaths = [];
-    String? outPath;
-
-    for (int i = 0; i < tokens.length; i++) {
-      if (tokens[i] == '-o' || tokens[i] == '--output') {
-        if (i + 1 < tokens.length) {
-          outPath = tokens[i + 1];
-          i++;
-        }
-      } else {
-        filePaths.add(tokens[i]);
-      }
-    }
-
-    if (filePaths.length < 2) {
+    final parsed = _parseArgs(
+      _tokenize(args),
+      valueOptions: {'-o', '--output'},
+    );
+    final filePaths = parsed.positional;
+    if (stdin.hasTerminal && filePaths.length < 2) {
       stdout.write(
-        '${TerminalUI.style("Enter files to merge (or drag & drop files here):", TerminalUI.bold)} ',
+        '${TerminalUI.style('Add PDFs or images to merge', TerminalUI.bold)}: ',
       );
-      final input = (await SlashPrompt.readPlainLine())?.trim() ?? '';
-      filePaths = _tokenize(input);
-      if (filePaths.length < 2) {
-        TerminalUI.error(
-          'Merge requires at least two input files.',
-          hint:
-              'Tip: Drag and drop 2 or more files together into the terminal.',
-        );
-        return;
-      }
+      final input = await SlashPrompt.readPlainLine();
+      if (input == null) return;
+      filePaths.addAll(_tokenize(input));
     }
-
-    final files = filePaths.map((p) => File(p)).toList();
-    for (final f in files) {
-      if (!f.existsSync()) {
-        final similar = FileUtils.findSimilarFile(f.path);
-        TerminalUI.error(
-          'File not found: "${f.path}"',
-          hint: similar != null
-              ? 'Did you mean: "${similar.path}"?'
-              : 'Tip: Drag and drop files from Finder/Explorer.',
-        );
-        return;
-      }
+    if (filePaths.length < 2) {
+      throw const FormatException('Merge requires at least two input files.');
     }
-
-    await _executeMergeFiles(files, outputPath: outPath);
+    await executeMergeFiles(
+      filePaths.map(File.new).toList(),
+      outputPath: _option(parsed, ['--output', '-o']),
+    );
   }
 
   static Future<void> _parseSplitCommand(String args) async {

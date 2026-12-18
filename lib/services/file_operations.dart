@@ -11,6 +11,7 @@ import 'converters/presentation_converter.dart';
 import 'converters/spreadsheet_converter.dart';
 import 'pdf/pdf_engine.dart';
 import 'history_service.dart';
+import 'storage_service.dart';
 
 /// Shared execution for argv, interactive commands and file drops.
 class FileOperations {
@@ -77,6 +78,7 @@ class FileOperations {
     required List<File> files,
     String? outputPath,
     void Function(double)? onProgress,
+    Future<void> Function()? checkpoint,
   }) async {
     if (files.isEmpty) throw ArgumentError('Merge requires at least one file.');
     for (final f in files) {
@@ -86,12 +88,29 @@ class FileOperations {
         );
       }
     }
+    final output = await StorageService().resolveOutputFile(
+      originalName: 'merged',
+      targetExtension: 'pdf',
+      explicitDestinationPath: outputPath,
+    );
+    if (await output.exists()) {
+      final destination = await output.resolveSymbolicLinks();
+      for (final source in files) {
+        final input = await source.resolveSymbolicLinks();
+        if (await FileSystemEntity.identical(input, destination)) {
+          throw ArgumentError(
+            'Choose a merge output path separate from the input files.',
+          );
+        }
+      }
+    }
     if (files.every((f) => FileUtils.getExtension(f.path) == 'pdf')) {
-      // Native merge validates inputs into private staging; no double parsing.
       return PdfEngine.merge(
         files: files,
-        outputPath: outputPath,
+        outputPath: output.path,
         onProgress: onProgress,
+        checkpoint: checkpoint,
+        preservePageFeatures: true,
       );
     }
     // Keep only one decoded image in memory and remove intermediates on failure.
@@ -99,23 +118,30 @@ class FileOperations {
     try {
       final pdfs = <File>[];
       for (var i = 0; i < files.length; i++) {
+        await checkpoint?.call();
         final source = files[i];
         if (FileUtils.getExtension(source.path) == 'pdf') {
           pdfs.add(source);
         } else {
-          pdfs.add(
-            await ImageConverter().convert(
-              sourceFile: source,
-              targetFormat: 'pdf',
-              outputPath: '${temp.path}/$i.pdf',
-            ),
-          );
+          try {
+            pdfs.add(
+              await ImageConverter().convert(
+                sourceFile: source,
+                targetFormat: 'pdf',
+                outputPath: '${temp.path}/$i.pdf',
+              ),
+            );
+          } catch (error) {
+            throw MergeInputFailure(source.path, PdfEngine.errorMessage(error));
+          }
         }
         onProgress?.call((i + 1) / files.length * 0.4);
       }
       return await PdfEngine.merge(
         files: pdfs,
-        outputPath: outputPath,
+        outputPath: output.path,
+        checkpoint: checkpoint,
+        preservePageFeatures: true,
         onProgress: (p) => onProgress?.call(0.4 + p * 0.6),
       );
     } finally {

@@ -1,0 +1,50 @@
+name: Merge PDFs audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/merge-pdf-audit]
+
+permissions:
+  contents: read
+
+jobs:
+  merge-pdf:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+      CONVERTO_DATA_DIR: ${{ github.workspace }}/build/audit/merge-app/state
+      CONVERTO_OUTPUT_DIR: ${{ github.workspace }}/build/audit/merge-app/output
+      CONVERTO_HISTORY: 'off'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: flutter pub get
+      - run: python -m pip install -r tool/audit-requirements.txt
+      - if: runner.os == 'Windows'
+        run: python -m pip install "pywinpty>=2,<4"
+      - run: flutter test --no-pub --reporter expanded test/unit/gui_workflow_test.dart test/widget/file_workflow_test.dart tool/render_workflow_test.dart
+      - run: dart build cli --target bin/converto.dart --output build/audit/merge-pdf-cli --verbosity warning
+      - name: Verify page contents and the native terminal
+        shell: bash
+        run: |
+          cli=build/audit/merge-pdf-cli/bundle/bin/converto
+          if [[ "$RUNNER_OS" == Windows ]]; then cli="$cli.exe"; fi
+          python tool/audit_merge_pdf.py --cli "$cli"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: merge-pdf-results-${{ matrix.os }}
+          path: build/audit/merge-pdf/run-*/results.json

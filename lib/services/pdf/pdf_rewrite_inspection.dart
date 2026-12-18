@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+part 'pdf_merge_layout.dart';
+
 typedef _Reference = ({int object, int generation});
 typedef _Dictionary = Map<String, Object>;
 typedef _PdfObject = ({Object value, bool stream});
@@ -10,9 +12,10 @@ typedef ScanPageSize = ({double width, double height, double unit});
 /// Inspects object headers in the pinned engine's classic full rewrite.
 /// Xref offsets let us skip image, attachment and page-content stream bytes.
 class PdfRewriteInspection {
-  PdfRewriteInspection._(this._objects, this._trailer);
+  PdfRewriteInspection._(this._objects, this._trailer, this._xref);
   final Map<_Reference, _PdfObject> _objects;
   final _Dictionary _trailer;
+  final int _xref;
   static const _maxHeader = 4 * 1024 * 1024;
 
   /// Restore the source Info reference that pdf_manipulator 5.0.1's full
@@ -245,7 +248,7 @@ class PdfRewriteInspection {
           }
         }
       }
-      return PdfRewriteInspection._(objects, trailer);
+      return PdfRewriteInspection._(objects, trailer, xref);
     } on _IncompleteHeader {
       _unverifiable();
     } finally {
@@ -390,6 +393,7 @@ class _ObjectParser {
     }
     if (_cursor == text.length) throw const _IncompleteHeader();
     if (text[_cursor] == '(') {
+      final start = _cursor;
       var nesting = 1;
       while (++_cursor < text.length) {
         final char = text[_cursor];
@@ -399,16 +403,17 @@ class _ObjectParser {
           nesting++;
         } else if (char == ')' && --nesting == 0) {
           _cursor++;
-          return '(string)';
+          return text.substring(start, _cursor);
         }
       }
       throw const _IncompleteHeader();
     }
     if (text[_cursor] == '<' && !text.startsWith('<<', _cursor)) {
+      final start = _cursor;
       final end = text.indexOf('>', _cursor + 1);
       if (end < 0) throw const _IncompleteHeader();
       _cursor = end + 1;
-      return '(string)';
+      return text.substring(start, _cursor);
     }
     final match = _token.matchAsPrefix(text, _cursor);
     if (match == null || match.end == text.length) {

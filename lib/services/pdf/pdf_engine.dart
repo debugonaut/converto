@@ -535,6 +535,8 @@ class PdfEngine {
     String? outputPath,
     String? outputName,
     void Function(double progress)? onProgress,
+    Future<void> Function()? checkpoint,
+    bool preservePageFeatures = false,
   }) async {
     if (files.isEmpty) {
       throw ArgumentError('Merge requires at least one PDF.');
@@ -546,12 +548,87 @@ class PdfEngine {
       explicitDestinationPath: outputPath,
     );
 
-    onProgress?.call(0.1);
-    await _writeAtomically(output, (sink) async {
-      await _instance.merge(files.map(FileSource.new).toList(), sink);
+    await StorageService.writeAtomically(output, (candidate) async {
+      final layouts = <PdfMergeLayout>[];
+      Future<File> prepare(int index) async {
+        await checkpoint?.call();
+        final file = files[index];
+        if (!preservePageFeatures) return file;
+        final patched = File(
+          p.join(candidate.parent.path, 'page-keys-$index.pdf'),
+        );
+        final defaultsToOverride =
+            layouts.firstOrNull?.rootDefaults ?? const <String>{};
+        final prepared = await _withMergeSource(file, () async {
+          try {
+            return await PdfMergeLayout.prepare(
+              file,
+              patched,
+              defaultsToOverride: defaultsToOverride,
+            );
+          } on ArgumentError {
+            final normalized = File(
+              p.join(candidate.parent.path, 'source-$index.pdf'),
+            );
+            final editor = await _instance.edit(FileSource(file));
+            try {
+              await _writeAtomically(normalized, (sink) => editor.save(sink));
+            } finally {
+              await editor.dispose();
+            }
+            return PdfMergeLayout.prepare(
+              normalized,
+              patched,
+              defaultsToOverride: defaultsToOverride,
+            );
+          }
+        });
+        layouts.add(prepared.layout);
+        return prepared.input;
+      }
+
+      onProgress?.call(.05);
+      final first = await prepare(0);
+      final editor = await _withMergeSource(
+        files.first,
+        () => _instance.edit(FileSource(first)),
+      );
+      try {
+        for (var i = 1; i < files.length; i++) {
+          final next = await prepare(i);
+          await _withMergeSource(
+            files[i],
+            () => editor.mergeFrom(FileSource(next)),
+          );
+          onProgress?.call(.05 + i / files.length * .8);
+        }
+        await checkpoint?.call();
+        final sink = await FileSink.create(candidate);
+        try {
+          await editor.save(sink);
+        } finally {
+          await sink.close();
+        }
+      } finally {
+        await editor.dispose();
+      }
+      if (preservePageFeatures)
+        await PdfMergeLayout.restoreLinks(candidate, layouts);
+      await checkpoint?.call();
     });
     onProgress?.call(1.0);
     return output;
+  }
+
+  static Future<T> _withMergeSource<T>(
+    File source,
+    Future<T> Function() action,
+  ) async {
+    try {
+      return await action();
+    } catch (error) {
+      throw MergeInputFailure(source.path, errorMessage(error));
+    }
   }
 
   static Future<File> watermark({
@@ -2219,6 +2296,16 @@ class PdfEngine {
 }
 
 /// A local helper (Tesseract or cwebp) is required but unavailable.
+class MergeInputFailure implements Exception {
+  const MergeInputFailure(this.path, this.message);
+
+  final String path;
+  final String message;
+
+  @override
+  String toString() => '${p.basename(path)}: $message';
+}
+
 class PdfToolUnavailable implements Exception {
   const PdfToolUnavailable(this.message);
 

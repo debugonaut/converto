@@ -193,13 +193,18 @@ class GuiExecutor {
     try {
       await checkpoint();
       if (request.tool == ToolId.merge) {
-        generated.add(
-          await FileOperations.merge(
-            files: request.paths.map(File.new).toList(),
-            outputPath: p.join(staging.path, 'merged.pdf'),
-            onProgress: (v) => onProgress?.call(v * .95, 'Merging files'),
-          ),
-        );
+        try {
+          generated.add(
+            await FileOperations.merge(
+              files: request.paths.map(File.new).toList(),
+              outputPath: p.join(staging.path, 'merged.pdf'),
+              checkpoint: checkpoint,
+              onProgress: (v) => onProgress?.call(v * .95, 'Merging files'),
+            ),
+          );
+        } on MergeInputFailure catch (error) {
+          throw GuiInputFailure(error.path, error.message);
+        }
       } else if (request.tool == ToolId.compare) {
         final comparison = await PdfEngine.compare(
           leftFile: File(request.paths[0]),
