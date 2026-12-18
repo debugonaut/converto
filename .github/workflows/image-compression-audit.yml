@@ -1,0 +1,62 @@
+name: Image compression audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/image-compression-audit]
+  pull_request:
+    paths:
+      - '.github/workflows/image-compression-audit.yml'
+      - 'lib/services/converters/**'
+      - 'lib/services/gui/**'
+      - 'lib/ui/screens/tool_workspace.dart'
+      - 'lib/ui/widgets/workspace_results.dart'
+      - 'tool/audit_image_compression*'
+      - 'test/widget/image_compression_test.dart'
+      - 'pubspec.lock'
+
+permissions:
+  contents: read
+
+jobs:
+  image-compression:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: flutter pub get
+      - run: python -m pip install "Pillow>=11,<14"
+      - name: Set up the WebP test codec on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'webp-test-codec.zip'
+          Invoke-WebRequest -Uri 'https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0-windows-x64.zip' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '48886F506B21F62E4661F0F4CBFCA19800897C385128E8902542D29A950C93F1') {
+            throw 'Unexpected WebP archive checksum.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP 'libwebp-1.6.0-windows-x64/bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Set up the WebP test codec on macOS
+        if: runner.os == 'macOS'
+        run: brew list webp >/dev/null 2>&1 || brew install webp
+      - run: flutter test --no-pub test/widget/image_compression_test.dart
+      - run: python tool/audit_image_compression.py --strict --native
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: image-compression-results-${{ matrix.os }}
+          path: build/audit/image-compression/run-*/results.json

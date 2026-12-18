@@ -2066,6 +2066,8 @@ class InteractiveShell {
         sourceFile: file,
         targetFormat: targetFormat ?? ext,
         outputPath: outputPath,
+        editing: true,
+        onOriginalRetained: TerminalUI.step,
         imageOptions: ImageEditOptions(
           rotationDegrees: rot,
           flipHorizontal: flipHorizontal,

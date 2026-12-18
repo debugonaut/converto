@@ -37,6 +37,13 @@ class WorkspaceResults extends StatelessWidget {
         )
         .toList();
     final metrics = result.metrics;
+    final sizeSummary = metrics.outputBytes < metrics.inputBytes
+        ? '${((1 - metrics.outputBytes / metrics.inputBytes) * 100).toStringAsFixed(1)}% smaller'
+        : tool == ToolId.compress
+        ? 'Already optimized; original size retained'
+        : metrics.outputBytes == metrics.inputBytes
+        ? 'Same size'
+        : '${((metrics.outputBytes / metrics.inputBytes - 1) * 100).toStringAsFixed(1)}% larger';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -93,12 +100,12 @@ class WorkspaceResults extends StatelessWidget {
               ),
           ],
         ),
-        if (tool == ToolId.compress && metrics.inputBytes > 0)
+        if ((tool == ToolId.compress || tool == ToolId.editImage) &&
+            metrics.inputBytes > 0)
           Padding(
             padding: const EdgeInsets.only(top: 10),
             child: Text(
-              '${FileUtils.formatBytes(metrics.inputBytes)} → ${FileUtils.formatBytes(metrics.outputBytes)} · '
-              '${metrics.outputBytes < metrics.inputBytes ? '${((1 - metrics.outputBytes / metrics.inputBytes) * 100).toStringAsFixed(1)}% smaller' : 'Already optimized; original size retained'}',
+              '${FileUtils.formatBytes(metrics.inputBytes)} → ${FileUtils.formatBytes(metrics.outputBytes)} · $sizeSummary',
               style: const TextStyle(color: AppTheme.muted, fontSize: 12),
             ),
           ),

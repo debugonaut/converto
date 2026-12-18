@@ -116,7 +116,7 @@ class ToolDefinition {
     ToolDefinition(
       ToolId.editImage,
       'Image editor',
-      'Rotate, flip, crop and resize images.',
+      'Compress, rotate, flip, crop and resize images.',
       ToolCategory.edit,
     ),
     ToolDefinition(

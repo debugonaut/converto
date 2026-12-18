@@ -51,7 +51,21 @@ class ToolCapabilities {
     final target = tool == ToolId.scanPdf
         ? 'pdf'
         : '${options['format'] ?? (tool == ToolId.pdfImages ? 'png' : 'pdf')}';
-    if (target == 'webp' && !webp)
+    final canKeepWebp =
+        tool == ToolId.editImage &&
+        extensions.every((extension) => extension == 'webp') &&
+        const [
+          'width',
+          'height',
+          'cropX',
+          'cropY',
+          'cropWidth',
+          'cropHeight',
+        ].every((key) => '${options[key] ?? ''}'.isEmpty) &&
+        ((int.tryParse('${options['degrees'] ?? 0}') ?? 0) % 360 == 0) &&
+        options['flipHorizontal'] != true &&
+        options['flipVertical'] != true;
+    if (target == 'webp' && !webp && !canKeepWebp)
       return 'WebP output needs a local encoder, which is ${mobile ? 'not bundled on mobile' : 'not installed'}. Choose PNG or JPG.';
     if (!libreOffice) {
       for (final ext in extensions) {

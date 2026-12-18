@@ -1265,6 +1265,7 @@ class EditImageCommand extends Command {
       )
       ..addFlag('flip-h', defaultsTo: false, help: 'Flip image horizontally')
       ..addFlag('flip-v', defaultsTo: false, help: 'Flip image vertically')
+      ..addOption('crop', help: 'Crop rectangle as x,y,width,height in pixels')
       ..addOption(
         'quality',
         abbr: 'q',
@@ -1295,12 +1296,26 @@ class EditImageCommand extends Command {
     final fromExt = FileUtils.getExtension(sourceFile.path);
     final targetFormat = (argResults!['to'] as String?) ?? fromExt;
     final outputPath = argResults!['output'] as String?;
+    final crop = (argResults!['crop'] as String?)
+        ?.split(',')
+        .map((value) => int.tryParse(value.trim()))
+        .toList();
+    if (crop != null && (crop.length != 4 || crop.contains(null))) {
+      throw UsageException(
+        'Enter a crop rectangle as x,y,width,height.',
+        usage,
+      );
+    }
 
     final options = ImageEditOptions(
       rotationDegrees: rotate,
       flipHorizontal: flipH,
       flipVertical: flipV,
       compressionQuality: quality,
+      cropX: crop?[0],
+      cropY: crop?[1],
+      cropWidth: crop?[2],
+      cropHeight: crop?[3],
     );
 
     TerminalUI.step(
@@ -1313,6 +1328,8 @@ class EditImageCommand extends Command {
       targetFormat: targetFormat,
       imageOptions: options,
       outputPath: outputPath,
+      editing: true,
+      onOriginalRetained: TerminalUI.step,
       onProgress: _printProgress,
     );
 
