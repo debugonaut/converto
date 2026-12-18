@@ -39,8 +39,6 @@ class WorkspaceResults extends StatelessWidget {
     final metrics = result.metrics;
     final sizeSummary = metrics.outputBytes < metrics.inputBytes
         ? '${((1 - metrics.outputBytes / metrics.inputBytes) * 100).toStringAsFixed(1)}% smaller'
-        : tool == ToolId.compress
-        ? 'Already optimized; original size retained'
         : metrics.outputBytes == metrics.inputBytes
         ? 'Same size'
         : '${((metrics.outputBytes / metrics.inputBytes - 1) * 100).toStringAsFixed(1)}% larger';

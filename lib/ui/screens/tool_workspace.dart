@@ -1369,13 +1369,18 @@ class _ToolWorkspaceState extends State<ToolWorkspace> {
           ],
         ),
       ],
-      if (_id == ToolId.compress)
+      if (_id == ToolId.compress) ...[
         _choice('level', 'Compression', const {
           'ebook': 'Balanced · ebook',
           'screen': 'Smallest · screen',
           'print': 'High quality · print',
           'lossless': 'Lossless',
         }, 'ebook'),
+        const Text(
+          'Screen and Balanced reduce image resolution. Use Lossless to keep every image pixel.',
+          style: TextStyle(color: AppTheme.muted, fontSize: 12),
+        ),
+      ],
       if (_id == ToolId.protect ||
           _id == ToolId.unlock ||
           _id == ToolId.info) ...[

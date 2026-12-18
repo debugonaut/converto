@@ -2,8 +2,6 @@ name: Image compression audit
 
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/image-compression-audit]
   pull_request:
     paths:
       - '.github/workflows/image-compression-audit.yml'

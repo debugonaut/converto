@@ -2,6 +2,7 @@ name: Build Android preview
 
 on:
   push:
+    branches-ignore: [codex/image-compression-audit]
   pull_request:
   workflow_dispatch:
 
