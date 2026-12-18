@@ -86,7 +86,7 @@ const List<SlashCommandItem> convertoCommands = [
   // ORGANIZE
   SlashCommandItem(
     command: '/merge',
-    args: '<files...>',
+    args: '<files...> [-o PDF]',
     desc: 'Combine PDFs or images',
     requiresArgs: true,
     group: CommandGroup.organize,

@@ -335,6 +335,8 @@ Use slash names inside the interactive shell. Use the argv name after `converto`
 | `/clear` | — | Clear and redraw the terminal header |
 | `/exit` | — | End the interactive session |
 
+`merge` and `/merge` combine PDFs and images in the order supplied. Both default to `merged.pdf` in the Converto output folder and add a numbered suffix if the name is occupied. Use `-o` to choose a destination separate from the inputs.
+
 Use `converto compress input.pdf --level ebook --output smaller.pdf` or `/compress input.pdf ebook -o smaller.pdf` in the interactive shell. Both commands report before and after file sizes and explain when they save the original. Use `lossless` to keep image pixels intact. Signed, tagged, and readable encrypted PDFs keep their original bytes.
 
 `scan-pdf` defaults to grayscale, 120% contrast, 0% brightness, a 60% black and white cutoff, and 150 DPI. Use `--contrast`, `--brightness`, and `--threshold` with percentages expressed as numbers. The output defaults to `source_scanned.pdf` for one input or `scanned.pdf` for multiple inputs. An occupied name receives a numbered suffix, including when you pass `-o`.

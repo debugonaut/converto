@@ -248,8 +248,8 @@ class MergeCommand extends Command {
     argParser..addOption(
       'output',
       abbr: 'o',
-      mandatory: true,
-      help: 'Output PDF file path',
+      help:
+          'Output PDF file or directory (default: merged.pdf in Converto output)',
     );
   }
 
@@ -260,34 +260,12 @@ class MergeCommand extends Command {
       throw UsageException('Merge requires at least two input files.', usage);
     }
 
-    final files = rest
-        .map((p) => File(InteractiveShell.sanitizeToken(p)))
-        .toList();
-    for (final f in files) {
-      if (!f.existsSync()) {
-        TerminalUI.error('File not found at ${f.path}');
-        exit(1);
-      }
-    }
-
-    final outputPath = argResults!['output'] as String;
-    TerminalUI.step('Merging ${files.length} files into $outputPath ...');
-
-    final stopwatch = Stopwatch()..start();
-    final result = await FileOperations.merge(
-      files: files,
-      outputPath: outputPath,
-      onProgress: _printProgress,
+    final ok = await InteractiveShell.executeMergeFiles(
+      rest.map((path) => File(InteractiveShell.sanitizeToken(path))).toList(),
+      outputPath: argResults!.option('output'),
+      offerActions: false,
     );
-
-    stopwatch.stop();
-    TerminalUI.success(
-      'Merged ${files.length} files successfully!',
-      elapsedMs: stopwatch.elapsedMilliseconds,
-    );
-    stdout.writeln(
-      '  ${TerminalUI.style("Saved:", TerminalUI.gray)} ${result.path} (${FileUtils.formatBytes(result.lengthSync())})',
-    );
+    exitCode = ok ? 0 : 1;
   }
 }
 
