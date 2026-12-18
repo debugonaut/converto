@@ -527,14 +527,15 @@ class _HomeDashboardState extends State<HomeDashboard> {
                       ),
                       child: Row(
                         children: [
-                          const Text(
-                            'Files stay on this device.',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: AppTheme.muted,
+                          const Expanded(
+                            child: Text(
+                              'Files stay on this device.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AppTheme.muted,
+                              ),
                             ),
                           ),
-                          const Spacer(),
                           if (!_mobile)
                             TextButton(
                               onPressed: _cli,
