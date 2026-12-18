@@ -192,10 +192,15 @@ class InteractiveShell {
     final parsed = _parseArgs(
       arguments,
       valueOptions: {'-o', '--output', '-q', '--quality', '--to', '-t'},
+      boolFlags: {'--separate'},
     );
     final inputs = parsed.positional;
     final outputPath = _option(parsed, ['--output', '-o']);
-    final quality = int.parse(_option(parsed, ['--quality', '-q']) ?? '85');
+    final quality = int.tryParse(_option(parsed, ['--quality', '-q']) ?? '85');
+    if (quality == null || quality < 1 || quality > 100) {
+      throw ArgumentError('Quality must be a whole number from 1 to 100.');
+    }
+    final separate = _hasFlag(parsed, '--separate');
     String? target = _option(parsed, [
       '--to',
       '-t',
@@ -231,6 +236,9 @@ class InteractiveShell {
     }
     if (files.isEmpty)
       throw ArgumentError('Provide a readable source file or folder.');
+    if (separate && target != 'pdf') {
+      throw ArgumentError('Use --separate with PDF output.');
+    }
     if (files.length == 1) {
       if (target != null) {
         return await executeConvert(
@@ -250,8 +258,13 @@ class InteractiveShell {
       return promptFileActions(files.single);
     }
     if (target == 'pdf' || (target == null && !interactive)) {
-      if (files.every(FileOperations.canMerge))
-        return executeMergeFiles(files, outputPath: outputPath);
+      if (!separate && files.every(FileOperations.canMerge)) {
+        return executeMergeFiles(
+          files,
+          outputPath: outputPath,
+          offerActions: interactive || target == null,
+        );
+      }
       return batchConvert(
         files,
         target ?? 'pdf',
@@ -770,6 +783,7 @@ class InteractiveShell {
     final parsed = _parseArgs(
       tokens,
       valueOptions: {'-o', '--output', '-q', '--quality', '--to', '-t'},
+      boolFlags: {'--separate'},
     );
     final paths = parsed.positional;
     if (paths.isEmpty) throw ArgumentError('Provide a source file.');
@@ -798,8 +812,16 @@ class InteractiveShell {
     String? outputDirectory,
     int quality = 85,
   }) async {
-    if (outputDirectory != null)
-      await Directory(outputDirectory).create(recursive: true);
+    if (outputDirectory != null) {
+      final directory = Directory(outputDirectory);
+      if (!await directory.exists() &&
+          FileUtils.getExtension(outputDirectory) == targetFormat) {
+        throw ArgumentError(
+          'Choose an output directory when converting more than one file.',
+        );
+      }
+      await directory.create(recursive: true);
+    }
     TerminalUI.step(
       'Batch converting ${files.length} files to .$targetFormat ...',
     );
@@ -828,7 +850,9 @@ class InteractiveShell {
       elapsedMs: stopwatch.elapsedMilliseconds,
     );
     if (successCount > 0 && interactivePostAction) {
-      final outDir = await StorageService().getOutputDirectory();
+      final outDir = outputDirectory == null
+          ? await StorageService().getOutputDirectory()
+          : Directory(outputDirectory);
       await _offerPostAction(outDir);
     }
     if (successCount != files.length) exitCode = 1;

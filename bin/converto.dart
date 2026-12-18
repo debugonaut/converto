@@ -14,7 +14,6 @@ import 'package:converto/models/edit_options.dart';
 import 'package:converto/services/converters/image_converter.dart';
 import 'package:converto/services/converters/pdf_converter.dart';
 import 'package:converto/services/pdf/pdf_engine.dart';
-import 'package:converto/services/file_operations.dart';
 
 Future<void> main(List<String> args) async {
   try {
@@ -162,6 +161,12 @@ class ConvertCommand extends Command {
         abbr: 'q',
         defaultsTo: '85',
         help: 'Compression quality (1-100) for image output',
+      )
+      ..addFlag(
+        'separate',
+        negatable: false,
+        help:
+            'Save one PDF per input. Supply an output directory for multiple files.',
       );
   }
 
@@ -175,64 +180,18 @@ class ConvertCommand extends Command {
       );
     }
 
-    final sourcePath = InteractiveShell.sanitizeToken(rest.first);
-    final sourceFile = File(sourcePath);
-    if (!sourceFile.existsSync() && !Directory(sourcePath).existsSync()) {
-      final similar = FileUtils.findSimilarFile(sourcePath);
-      TerminalUI.error(
-        'File not found at "$sourcePath"',
-        hint: similar != null
-            ? 'Did you mean: "${similar.path}"?\n   Tip: You can simply drag and drop the file directly into this terminal window!'
-            : 'Tip: You can simply drag and drop the file directly into this terminal window!',
-      );
-      exit(1);
-    }
-
-    final targetFormat = argResults!['to'] as String;
-    final outputPath = argResults!['output'] as String?;
-    final quality = int.parse(argResults!['quality'] as String? ?? '85');
-    if (rest.length > 1 || Directory(sourcePath).existsSync()) {
-      final ok = await InteractiveShell.handleArguments([
-        ...rest.map(InteractiveShell.sanitizeToken),
-        targetFormat,
-        if (outputPath != null) ...['-o', outputPath],
-        '-q',
-        '$quality',
-      ]);
-      exitCode = ok ? 0 : 1;
-      return;
-    }
-
-    final fromExt = FileUtils.getExtension(sourceFile.path);
-    TerminalUI.step(
-      'Converting ${sourceFile.path} (.$fromExt) → .$targetFormat ...',
-    );
-
-    final stopwatch = Stopwatch()..start();
-
-    File? result;
-    final String engineName = 'Local Conversion Engine';
-    final inBytes = sourceFile.lengthSync();
-
-    result = await FileOperations.convert(
-      sourceFile: sourceFile,
-      targetFormat: targetFormat,
-      outputPath: outputPath,
-      quality: quality,
-      onProgress: _printProgress,
-    );
-
-    stopwatch.stop();
-
-    TerminalUI.printSummaryCard(
-      action: 'Convert (.$fromExt → .$targetFormat)',
-      inputPath: sourceFile.path,
-      inputBytes: inBytes,
-      outputPath: result.path,
-      outputBytes: result.lengthSync(),
-      elapsedMs: stopwatch.elapsedMilliseconds,
-      engineName: engineName,
-    );
+    final output = argResults!.option('output');
+    final ok = await InteractiveShell.handleArguments([
+      '--to',
+      argResults!.option('to')!,
+      if (output != null) ...['--output', output],
+      '--quality',
+      argResults!.option('quality')!,
+      if (argResults!.flag('separate')) '--separate',
+      '--',
+      ...rest,
+    ]);
+    exitCode = ok ? 0 : 1;
   }
 }
 

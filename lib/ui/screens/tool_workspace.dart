@@ -626,6 +626,19 @@ class _ToolWorkspaceState extends State<ToolWorkspace> {
                           style: const TextStyle(color: AppTheme.amber),
                         ),
                       ),
+                    if (_capabilities?.convertNotice(
+                          _id,
+                          widget.paths.map(FileUtils.getExtension),
+                          _format,
+                        )
+                        case final String notice)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 18),
+                        child: Text(
+                          notice,
+                          style: const TextStyle(color: AppTheme.muted),
+                        ),
+                      ),
                     LayoutBuilder(
                       builder: (context, box) {
                         final deferPreview =

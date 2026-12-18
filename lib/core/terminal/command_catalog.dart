@@ -35,8 +35,8 @@ const List<SlashCommandItem> convertoCommands = [
   // CONVERT
   SlashCommandItem(
     command: '/convert',
-    args: '<file> [format]',
-    desc: 'Convert any supported file',
+    args: '<files...> [format]',
+    desc: 'Convert files or create separate PDFs',
     requiresArgs: true,
     group: CommandGroup.convert,
   ),

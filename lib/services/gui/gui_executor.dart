@@ -164,6 +164,14 @@ class GuiExecutor {
     final published = <File>[];
     final publishedSources = <String, String>{};
     final details = <String>[];
+    if (capabilities.convertNotice(
+          request.tool,
+          request.paths.map(FileUtils.getExtension),
+          extension,
+        )
+        case final String notice) {
+      details.add(notice);
+    }
     final o = request.options;
     String text(String name, [String fallback = '']) =>
         (o[name] as String?) ?? fallback;
