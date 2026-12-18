@@ -83,6 +83,10 @@ def fixtures(directory):
         page.draw_rect(pdf.Rect(12, 15, 76, 40), fill=(0, 0.5, 1))
         doc.xref_set_key(page.xref, "UserUnit", "2")
         save(doc, "custom user unit")
+    with pdf.open() as doc:
+        doc.new_page(width=120, height=90)
+        doc.new_page(width=70000, height=12)
+        save(doc, "wide page")
     files["invalid"] = directory / "invalid.pdf"
     files["invalid"].write_text("This is not a PDF.", encoding="utf-8")
     files["truncated"] = directory / "truncated.pdf"
@@ -153,6 +157,8 @@ def cases():
             ("rotated crop", "png", 150, "no-embedded"),
             ("embedded profile", "png", 150, "profile-extract"),
             ("custom user unit", "png", 72, "user-unit"),
+            ("wide page", "jpg", 72, "jpg-limit"),
+            ("wide page", "webp", 72, "webp-limit"),
         ]:
             rows.append((channel, fixture, action or "render", fmt, dpi, action))
     for channel, fixture, fmt, dpi, action in [
@@ -193,6 +199,8 @@ REJECTED = {
     "extra-input": ("exactly one",),
     "input-alias": ("separate from the input",),
     "no-helper": ("working local encoder",),
+    "jpg-limit": ("jpg dimension limit",),
+    "webp-limit": ("webp dimension limit",),
 }
 
 
