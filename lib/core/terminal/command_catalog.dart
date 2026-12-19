@@ -107,8 +107,8 @@ const List<SlashCommandItem> convertoCommands = [
   ),
   SlashCommandItem(
     command: '/organize',
-    args: '<pdf> [--order]',
-    desc: 'Reorder or delete pages',
+    args: '<pdf> [--order | --delete] [--rotate]',
+    desc: 'Reorder, rotate or delete pages',
     requiresArgs: true,
     group: CommandGroup.organize,
   ),

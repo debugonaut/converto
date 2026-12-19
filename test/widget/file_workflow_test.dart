@@ -191,15 +191,20 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Rotate page 2'));
+    await tester.pumpAndSettle();
+    expect(rotations, [0, 90, 0]);
     await tester.tap(find.byTooltip('Move page right').first);
     await tester.pumpAndSettle();
     expect(expression.text, '2,1,3');
+    expect(rotations, [90, 0, 0]);
     await tester.tap(find.byTooltip('Duplicate page 1'));
     await tester.pumpAndSettle();
     expect(expression.text, '2,1,1,3');
-    await tester.tap(find.byTooltip('Rotate page 2'));
+    await tester.tap(find.byTooltip('Remove page 1').first);
     await tester.pumpAndSettle();
-    expect(rotations!.first, 90);
+    expect(expression.text, '2,1,3');
+    expect(rotations, [90, 0, 0]);
     await tester.tap(find.text('Reset pages'));
     await tester.pumpAndSettle();
     expect(expression.text, '1,2,3');

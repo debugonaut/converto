@@ -96,7 +96,7 @@ class PdfMergeLayout {
 
   /// Rebind links to the first retained occurrence of their destination.
   /// The caller rewrites the amended file to discard superseded objects.
-  Future<bool> restoreSplitLinks(File output, List<int> selection) {
+  Future<bool> restoreSelectionLinks(File output, List<int> selection) {
     final targets = <int, int>{};
     final sourceLinks = <int, List<_MergeLink>>{};
     for (final link in _links) {

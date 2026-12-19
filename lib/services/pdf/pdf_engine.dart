@@ -629,6 +629,39 @@ class PdfEngine {
     }
   }
 
+  static Future<void> _writePageSelection(
+    ({PdfMergeLayout layout, File input}) prepared,
+    File output,
+    List<int> pages, {
+    List<int> rotations = const [],
+    Future<void> Function()? checkpoint,
+  }) async {
+    await checkpoint?.call();
+    await _writeAtomically(
+      output,
+      (sink) => _instance.extractPages(
+        FileSource(prepared.input),
+        sink,
+        pages: pages,
+      ),
+    );
+    final repaired = await prepared.layout.restoreSelectionLinks(output, pages);
+    if (!repaired && rotations.every((angle) => angle == 0)) return;
+
+    final rewritten = File(p.join(output.parent.path, 'rewritten.pdf'));
+    final editor = await _instance.edit(FileSource(output));
+    try {
+      for (final (index, angle) in rotations.indexed) {
+        await checkpoint?.call();
+        if (angle != 0) await editor.rotatePage(index, degrees: angle);
+      }
+      await _writeAtomically(rewritten, (sink) => editor.save(sink));
+    } finally {
+      await editor.dispose();
+    }
+    await rewritten.rename(output.path);
+  }
+
   static Future<T> _withMergeSource<T>(
     File source,
     Future<T> Function() action,
@@ -972,25 +1005,9 @@ class PdfEngine {
     try {
       await checkpoint?.call();
       final prepared = await _preparePageLayout(sourceFile, stage, 0);
-      final input = FileSource(prepared.input);
 
-      Future<void> writePart(File file, List<int> pages) async {
-        await checkpoint?.call();
-        await _writeAtomically(
-          file,
-          (sink) => _instance.extractPages(input, sink, pages: pages),
-        );
-        if (await prepared.layout.restoreSplitLinks(file, pages)) {
-          final editor = await _instance.edit(FileSource(file));
-          final cleaned = File(p.join(stage.path, 'rewritten.pdf'));
-          try {
-            await _writeAtomically(cleaned, (sink) => editor.save(sink));
-          } finally {
-            await editor.dispose();
-          }
-          await cleaned.rename(file.path);
-        }
-      }
+      Future<void> writePart(File file, List<int> pages) =>
+          _writePageSelection(prepared, file, pages, checkpoint: checkpoint);
 
       File nextPart() =>
           File(p.join(stage.path, 'part-${parts.length + 1}.pdf'));
@@ -1506,22 +1523,78 @@ class PdfEngine {
     );
   }
 
-  /// Reorders pages into [order] (one-based), e.g. `3,1,2`.
+  /// Selects pages by one-based [order] or [delete]. [rotations] are clockwise
+  /// offsets in the output order, with one angle per retained occurrence.
   static Future<File> organize({
     required File sourceFile,
-    required String order,
+    String? order,
+    String? delete,
+    List<int> rotations = const [],
     String? outputPath,
     void Function(double progress)? onProgress,
+    Future<void> Function()? checkpoint,
   }) async {
+    if (order != null && delete != null) {
+      throw ArgumentError('Choose either --order or --delete, not both.');
+    }
+    if (order == null && delete == null && rotations.isEmpty) {
+      throw ArgumentError('Provide --order, --delete or --rotate.');
+    }
+    await checkpoint?.call();
     final total = await pageCount(sourceFile);
-    final pages = parsePageList(order, total);
-    return _extractToFile(
-      sourceFile: sourceFile,
-      pages: pages,
-      outputPath: outputPath,
-      suffix: 'organized',
-      onProgress: onProgress,
+    final removed = delete == null
+        ? const <int>{}
+        : parsePageList(delete, total).toSet();
+    final pages = order == null
+        ? [
+            for (var i = 0; i < total; i++)
+              if (!removed.contains(i)) i,
+          ]
+        : parsePageList(order, total);
+    if (pages.isEmpty) {
+      throw ArgumentError('The output must contain at least one page.');
+    }
+    if (rotations.isNotEmpty && rotations.length != pages.length) {
+      throw ArgumentError('Page rotations do not match the selected pages.');
+    }
+    if (rotations.any((angle) => !const [0, 90, 180, 270].contains(angle))) {
+      throw ArgumentError('Page rotation must be 0, 90, 180 or 270 degrees.');
+    }
+    final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
+    final suffix = delete == null ? 'organized' : 'pages-removed';
+    final output = await StorageService().resolveOutputFile(
+      originalName: '${base}_$suffix',
+      targetExtension: 'pdf',
+      explicitDestinationPath: outputPath,
     );
+    if (await output.exists() &&
+        await FileSystemEntity.identical(
+          await sourceFile.resolveSymbolicLinks(),
+          await output.resolveSymbolicLinks(),
+        )) {
+      throw ArgumentError('The output aliases the input PDF.');
+    }
+    onProgress?.call(.15);
+    await StorageService.writeAtomically(output, (candidate) async {
+      await checkpoint?.call();
+      final prepared = await _preparePageLayout(
+        sourceFile,
+        candidate.parent,
+        0,
+      );
+      onProgress?.call(.35);
+      await _writePageSelection(
+        prepared,
+        candidate,
+        pages,
+        rotations: rotations,
+        checkpoint: checkpoint,
+      );
+      onProgress?.call(.9);
+      await checkpoint?.call();
+    });
+    onProgress?.call(1);
+    return output;
   }
 
   /// Removes pages (one-based selection) and keeps the rest in order.
@@ -1530,24 +1603,12 @@ class PdfEngine {
     required String expression,
     String? outputPath,
     void Function(double progress)? onProgress,
-  }) async {
-    final total = await pageCount(sourceFile);
-    final remove = parsePageList(expression, total).toSet();
-    final keep = [
-      for (var i = 0; i < total; i++)
-        if (!remove.contains(i)) i,
-    ];
-    if (keep.isEmpty) {
-      throw ArgumentError('That selection would delete every page.');
-    }
-    return _extractToFile(
-      sourceFile: sourceFile,
-      pages: keep,
-      outputPath: outputPath,
-      suffix: 'pages-removed',
-      onProgress: onProgress,
-    );
-  }
+  }) => organize(
+    sourceFile: sourceFile,
+    delete: expression,
+    outputPath: outputPath,
+    onProgress: onProgress,
+  );
 
   /// Writes `Page X of N` in the bottom-right corner of every page.
   static Future<File> pageNumbers({
