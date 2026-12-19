@@ -1,0 +1,64 @@
+name: Attach Converto version downloads
+
+on:
+  push:
+    branches: [codex/converto-version-assets]
+    paths: [.github/workflows/stage-version-downloads.yml, tool/stage_version_downloads.py]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_REPO: debugonaut/converto
+      GH_TOKEN: ${{ github.token }}
+      CONVERTO_COMMIT: d386c88b602d28bcecf48d3df7851731f070f4c5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Collect the verified packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/converto-version"
+          for run in 50514295479 50514295451 50514295497; do
+            gh run watch "$run" --interval 15 --exit-status
+            test "$(gh run view "$run" --json headSha --jq .headSha)" = "$CONVERTO_COMMIT"
+          done
+          gh run download 50514295479 --dir "$stage/desktop" \
+            --name macos-app-AppleSilicon --name macos-app-Intel --name cli-macOS \
+            --name windows-app-x64 --name cli-Windows --name linux-app-x64 --name cli-Linux
+          gh run download 50514295451 --name android-preview-apks --dir "$stage/android/android-preview-apks"
+          gh run download 50514295497 --name ios-device-unsigned --name ios-simulator-preview --dir "$stage/ios"
+          python3 tool/stage_version_downloads.py "$stage"
+      - name: Attach the packages and verify the uploaded checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view v1.2.0 --json isDraft,targetCommitish \
+            --jq '.isDraft and .targetCommitish == env.CONVERTO_COMMIT' | grep -qx true
+          gh release upload v1.2.0 "$RUNNER_TEMP/converto-version/release/"*
+          gh release view v1.2.0 --json assets > "$RUNNER_TEMP/converto-release-assets.json"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ['RUNNER_TEMP'])
+          files = {p.name: p for p in (root / 'converto-version/release').iterdir()}
+          assets = {a['name']: a for a in json.loads((root / 'converto-release-assets.json').read_text())['assets']}
+          assert set(files) == set(assets), (files.keys(), assets.keys())
+          for name, file in files.items():
+              asset = assets[name]
+              assert asset['size'] == file.stat().st_size, name
+              if asset.get('digest'):
+                  with file.open('rb') as source:
+                      assert asset['digest'] == 'sha256:' + hashlib.file_digest(source, 'sha256').hexdigest(), name
+          print(f'Confirmed {len(assets)} release assets.')
+          PY
