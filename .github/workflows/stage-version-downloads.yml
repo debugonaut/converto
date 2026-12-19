@@ -12,7 +12,7 @@ permissions:
 jobs:
   attach:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 28
     env:
       GH_REPO: debugonaut/converto
       GH_TOKEN: ${{ github.token }}
@@ -21,12 +21,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Collect the verified packages
+      - name: Collect verified desktop and Android packages
         shell: bash
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/converto-version"
-          for run in 50514295479 50514295451 50514295497; do
+          for run in 50514295479 50514295451; do
             gh run watch "$run" --interval 15 --exit-status
             test "$(gh run view "$run" --json headSha --jq .headSha)" = "$CONVERTO_COMMIT"
           done
@@ -34,6 +34,21 @@ jobs:
             --name macos-app-AppleSilicon --name macos-app-Intel --name cli-macOS \
             --name windows-app-x64 --name cli-Windows --name linux-app-x64 --name cli-Linux
           gh run download 50514295451 --name android-preview-apks --dir "$stage/android/android-preview-apks"
+          python3 tool/stage_version_downloads.py "$stage" --desktop-and-android
+      - name: Attach desktop and Android packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          release=$(gh release view v1.2.0 --json isDraft,targetCommitish --jq '.targetCommitish + " " + (.isDraft | tostring)')
+          test "$release" = "$CONVERTO_COMMIT true"
+          gh release upload v1.2.0 "$RUNNER_TEMP/converto-version/release/"*
+      - name: Collect verified iOS packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run watch 50514295497 --interval 20 --exit-status
+          test "$(gh run view 50514295497 --json headSha --jq .headSha)" = "$CONVERTO_COMMIT"
+          stage="$RUNNER_TEMP/converto-version"
           gh run download 50514295497 --name ios-device-unsigned --name ios-simulator-preview --dir "$stage/ios"
           python3 tool/stage_version_downloads.py "$stage"
       - name: Attach the packages and verify the uploaded checksums
@@ -42,7 +57,7 @@ jobs:
           set -euo pipefail
           release=$(gh release view v1.2.0 --json isDraft,targetCommitish --jq '.targetCommitish + " " + (.isDraft | tostring)')
           test "$release" = "$CONVERTO_COMMIT true"
-          gh release upload v1.2.0 "$RUNNER_TEMP/converto-version/release/"*
+          gh release upload v1.2.0 "$RUNNER_TEMP/converto-version/release/"Converto-iOS-*.zip "$RUNNER_TEMP/converto-version/release/SHA256SUMS.txt"
           gh release view v1.2.0 --json assets > "$RUNNER_TEMP/converto-release-assets.json"
           python3 - <<'PY'
           import hashlib

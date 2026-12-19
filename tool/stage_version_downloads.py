@@ -23,6 +23,9 @@ targets = {
         for abi in ('arm64-v8a', 'armeabi-v7a', 'x86_64')
     ],
 }
+desktop_only = '--desktop-and-android' in sys.argv
+if desktop_only:
+    targets = {name: items for name, items in targets.items() if not name.startswith('ios-')}
 checks = []
 for artifact, members in targets.items():
     [directory] = [path for path in root.rglob(artifact) if path.is_dir()]
@@ -62,5 +65,6 @@ for artifact, members in targets.items():
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         checks.append(f'{digest}  {release_name}')
         print(release_name, release_file.stat().st_size)
-assert len(checks) == 15
-(assets / 'SHA256SUMS.txt').write_text('\n'.join(sorted(checks)) + '\n', encoding='utf-8')
+assert len(checks) == (13 if desktop_only else 15)
+if not desktop_only:
+    (assets / 'SHA256SUMS.txt').write_text('\n'.join(sorted(checks)) + '\n', encoding='utf-8')
