@@ -538,6 +538,8 @@ class InteractiveShell {
           'Create scanned PDF (grayscale)',
           _FileActionKind.scanPdf,
         ),
+      if (category == FileCategory.pdf)
+        const _FileAction('Organize pages', _FileActionKind.organize),
     ];
     stdout.writeln(
       TerminalUI.style('What do you want to do?', TerminalUI.bold),
@@ -571,6 +573,8 @@ class InteractiveShell {
         return _promptMerge(file);
       case _FileActionKind.split:
         return _promptSplit(file);
+      case _FileActionKind.organize:
+        return _promptOrganize(file);
       case _FileActionKind.compress:
         return _promptCompress(file);
       case _FileActionKind.watermark:
@@ -1056,73 +1060,119 @@ class InteractiveShell {
   static Future<void> _parseOrganizeCommand(String args) async {
     final parsed = _parseArgs(
       _tokenize(args),
-      valueOptions: {'--order', '--delete', '--output', '-o'},
+      valueOptions: {'--order', '--delete', '--rotate', '-r', '--output', '-o'},
     );
     final file = await _requirePdf(parsed.positional.firstOrNull, 'organize');
     if (file == null) return;
 
     var order = _option(parsed, ['--order']);
     final delete = _option(parsed, ['--delete']);
-    if (order == null && delete == null && parsed.positional.length >= 2) {
-      order = parsed.positional[1];
-    }
-
-    if (order == null && delete == null) {
-      stdout.write(
-        '${TerminalUI.style('New page order', TerminalUI.bold)} (e.g. 3,1,2; blank to delete pages): ',
-      );
-      final input = (await SlashPrompt.readPlainLine())?.trim() ?? '';
-      if (input.isEmpty) {
-        stdout.write(
-          '${TerminalUI.style('Pages to delete', TerminalUI.bold)} (e.g. 2,5): ',
+    final rotate = _option(parsed, ['--rotate', '-r']);
+    final outputPath = _option(parsed, ['--output', '-o']);
+    final extra = parsed.positional.skip(1).toList();
+    if (extra.isNotEmpty) {
+      if (extra.length != 1 ||
+          order != null ||
+          delete != null ||
+          !RegExp(r'^[\d,\s-]+$').hasMatch(extra.single)) {
+        throw const FormatException(
+          'Provide exactly one PDF and an optional page order.',
         );
-        final removed = (await SlashPrompt.readPlainLine())?.trim() ?? '';
-        if (removed.isEmpty) return;
-        return _runOrganize(file, delete: removed);
       }
-      return _runOrganize(file, order: input);
+      order = extra.single;
     }
 
-    await _runOrganize(
+    if (order == null &&
+        delete == null &&
+        rotate == null &&
+        stdin.hasTerminal) {
+      await _promptOrganize(file, outputPath: outputPath);
+    } else {
+      await _runOrganize(
+        file,
+        order: order,
+        delete: delete,
+        rotate: rotate,
+        outputPath: outputPath,
+      );
+    }
+  }
+
+  static Future<bool> _promptOrganize(File file, {String? outputPath}) async {
+    stdout.write(
+      'New page order (e.g. 3,1,2, or Enter to keep current order): ',
+    );
+    final order = (await SlashPrompt.readPlainLine())?.trim();
+    if (order == null) return false;
+    String? delete;
+    if (order.isEmpty) {
+      stdout.write('Pages to delete (e.g. 2,5, or Enter to keep all pages): ');
+      delete = (await SlashPrompt.readPlainLine())?.trim();
+      if (delete == null) return false;
+    }
+    stdout.write(
+      'Clockwise rotations in output order (e.g. 90,0,270, or Enter to skip): ',
+    );
+    final rotate = (await SlashPrompt.readPlainLine())?.trim();
+    if (rotate == null ||
+        (order.isEmpty && delete!.isEmpty && rotate.isEmpty)) {
+      return false;
+    }
+    return _runOrganize(
       file,
-      order: order,
-      delete: delete,
-      outputPath: _option(parsed, ['--output', '-o']),
+      order: order.isEmpty ? null : order,
+      delete: delete == null || delete.isEmpty ? null : delete,
+      rotate: rotate.isEmpty ? null : rotate,
+      outputPath: outputPath,
     );
   }
 
-  static Future<void> _runOrganize(
+  static Future<File> organizePdf(
     File file, {
     String? order,
     String? delete,
+    String? rotate,
+    String? outputPath,
+    void Function(double)? onProgress,
+  }) => PdfEngine.organize(
+    sourceFile: file,
+    order: order,
+    delete: delete,
+    rotations: [
+      for (final value in rotate?.split(',') ?? const <String>[])
+        int.tryParse(value.trim()) ??
+            (throw const FormatException(
+              'Enter clockwise rotations as a comma-separated list of degrees.',
+            )),
+    ],
+    outputPath: outputPath,
+    onProgress: onProgress,
+  );
+
+  static Future<bool> _runOrganize(
+    File file, {
+    String? order,
+    String? delete,
+    String? rotate,
     String? outputPath,
   }) async {
-    if (order != null && delete != null) {
-      TerminalUI.error('Choose either --order or --delete, not both.');
-      return;
-    }
-
     try {
-      final result = order != null
-          ? await PdfEngine.organize(
-              sourceFile: file,
-              order: order,
-              outputPath: outputPath,
-              onProgress: (p) =>
-                  TerminalUI.printProgressBar(p, label: 'Reordering pages...'),
-            )
-          : await PdfEngine.deletePages(
-              sourceFile: file,
-              expression: delete!,
-              outputPath: outputPath,
-              onProgress: (p) =>
-                  TerminalUI.printProgressBar(p, label: 'Removing pages...'),
-            );
+      final result = await organizePdf(
+        file,
+        order: order,
+        delete: delete,
+        rotate: rotate,
+        outputPath: outputPath,
+        onProgress: (p) =>
+            TerminalUI.printProgressBar(p, label: 'Organizing pages...'),
+      );
       TerminalUI.success('Pages organized successfully!');
       await _printSavedFiles([result]);
+      return true;
     } catch (e) {
       exitCode = 1;
       _pdfFailure('Organize', e);
+      return false;
     }
   }
 
@@ -2508,6 +2558,7 @@ enum _FileActionKind {
   convert,
   merge,
   split,
+  organize,
   compress,
   scanPdf,
   watermark,

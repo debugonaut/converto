@@ -320,7 +320,7 @@ class OrganizeCommand extends _PdfToolCommand {
   @override
   final name = 'organize';
   @override
-  final description = 'Reorder pages, or delete selected pages.';
+  final description = 'Reorder, rotate, or delete PDF pages.';
 
   @override
   void configure(ArgParser parser) {
@@ -330,33 +330,30 @@ class OrganizeCommand extends _PdfToolCommand {
         help: 'New one-based order, e.g. "3,1,2" (omit pages to remove)',
       )
       ..addOption('delete', help: 'Pages to delete, e.g. "2,5"')
+      ..addOption(
+        'rotate',
+        abbr: 'r',
+        help:
+            'Clockwise angles in the output order, e.g. "90,0,270". '
+            'Use one angle per retained page.',
+      )
       ..addOption('output', abbr: 'o', help: 'Output PDF path');
   }
 
   @override
   Future<String> execute(File source) async {
-    final order = argResults!['order'] as String?;
-    final delete = argResults!['delete'] as String?;
-    if (order == null && delete == null) {
-      throw UsageException('Provide --order or --delete.', usage);
+    final args = argResults!;
+    if (args.rest.length != 1) {
+      throw UsageException('Provide exactly one PDF.', usage);
     }
-    if (order != null && delete != null) {
-      throw UsageException('Use either --order or --delete, not both.', usage);
-    }
-
-    final result = order != null
-        ? await PdfEngine.organize(
-            sourceFile: source,
-            order: order,
-            outputPath: argResults!['output'] as String?,
-            onProgress: _printProgress,
-          )
-        : await PdfEngine.deletePages(
-            sourceFile: source,
-            expression: delete!,
-            outputPath: argResults!['output'] as String?,
-            onProgress: _printProgress,
-          );
+    final result = await InteractiveShell.organizePdf(
+      source,
+      order: args.option('order'),
+      delete: args.option('delete'),
+      rotate: args.option('rotate'),
+      outputPath: args.option('output'),
+      onProgress: _printProgress,
+    );
     _printSaved([result]);
     return 'Pages organized successfully!';
   }

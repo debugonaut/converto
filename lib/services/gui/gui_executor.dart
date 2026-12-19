@@ -13,7 +13,6 @@ import '../converters/image_converter.dart';
 import '../converters/pdf_converter.dart';
 import '../scanned_pdf_service.dart';
 import 'output_names.dart';
-import 'pdf_page_actions.dart';
 import 'tool_capabilities.dart';
 
 class GuiRequest {
@@ -520,14 +519,15 @@ class GuiExecutor {
                 );
               case ToolId.organize:
                 generated.add(
-                  await PdfPageActions.organize(
-                    source: source,
+                  await PdfEngine.organize(
+                    sourceFile: source,
                     order: text('pages'),
                     outputPath: destination(),
                     rotations: List<int>.from(
                       o['pageRotations'] as List? ?? const [],
                     ),
                     onProgress: progress,
+                    checkpoint: checkpoint,
                   ),
                 );
               case ToolId.rotate:

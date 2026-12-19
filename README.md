@@ -316,7 +316,7 @@ Use slash names inside the interactive shell. Use the argv name after `converto`
 | `/merge` | `merge` | Combine PDFs, images, or mixed groups |
 | `/split` | `split` | Split by page count, ranges, or target size |
 | `/extract` | `extract` | Keep selected pages in the requested order |
-| `/organize` | `organize` | Reorder or delete PDF pages |
+| `/organize` | `organize` | Reorder, rotate or delete PDF pages |
 | `/rotate` | `rotate` | Rotate PDF pages |
 | `/compare` | `compare` | Compare two PDFs; optional side-by-side HTML report |
 | `/watermark` | `watermark` | Stamp text on PDF pages |
@@ -339,6 +339,8 @@ Use slash names inside the interactive shell. Use the argv name after `converto`
 | `/exit` | — | End the interactive session |
 
 With `split --pages`, each comma-separated group becomes a PDF. Add `--combine` to save all selected pages in one PDF in the specified order. A size split stops if a single page exceeds the limit. Add `--allow-oversized` to keep that page in its own part and report its size exception. The same flags work with `/split`.
+
+`converto organize report.pdf --order 3,1 --rotate 90,0 -o arranged.pdf` keeps pages 3 and 1 in that order and turns page 3 clockwise by 90°. Use `--delete 2,5` to remove pages while keeping the rest in order. The rotation list takes one angle per output page. These flags also work with `/organize`.
 
 Multiple images converted to PDF become one PDF by default. Use `--separate` to save a PDF for each input and give `--output` a directory. Word conversion uses LibreOffice when installed. The built-in DOCX conversion covers text, basic tables, and explicit page breaks.
 
