@@ -7,11 +7,13 @@ import 'package:converto/services/converters/image_converter.dart';
 import 'package:converto/services/converters/pdf_converter.dart';
 import 'package:converto/services/history_service.dart';
 import 'package:converto/services/pdf/pdf_engine.dart';
+import 'package:converto/services/pdf/pdf_extended_tools.dart';
 import 'package:converto/services/storage_service.dart';
 import 'package:converto/services/file_operations.dart';
 import 'input_parser.dart';
 import 'terminal_input.dart';
 import 'command_catalog.dart';
+import 'scan_pdf_command.dart';
 import 'slash_prompt.dart';
 import 'terminal_ui.dart';
 
@@ -91,6 +93,8 @@ class InteractiveShell {
 
         if (slashCommand == '/convert') {
           await _parseConvertCommand(commandArgs);
+        } else if (slashCommand == '/scan-pdf') {
+          await ScanPdfCommand.invoke(_tokenize(commandArgs));
         } else if (slashCommand == '/merge') {
           await _parseMergeCommand(commandArgs);
         } else if (slashCommand == '/split') {
@@ -188,10 +192,15 @@ class InteractiveShell {
     final parsed = _parseArgs(
       arguments,
       valueOptions: {'-o', '--output', '-q', '--quality', '--to', '-t'},
+      boolFlags: {'--separate'},
     );
     final inputs = parsed.positional;
     final outputPath = _option(parsed, ['--output', '-o']);
-    final quality = int.parse(_option(parsed, ['--quality', '-q']) ?? '85');
+    final quality = int.tryParse(_option(parsed, ['--quality', '-q']) ?? '85');
+    if (quality == null || quality < 1 || quality > 100) {
+      throw ArgumentError('Quality must be a whole number from 1 to 100.');
+    }
+    final separate = _hasFlag(parsed, '--separate');
     String? target = _option(parsed, [
       '--to',
       '-t',
@@ -227,6 +236,9 @@ class InteractiveShell {
     }
     if (files.isEmpty)
       throw ArgumentError('Provide a readable source file or folder.');
+    if (separate && target != 'pdf') {
+      throw ArgumentError('Use --separate with PDF output.');
+    }
     if (files.length == 1) {
       if (target != null) {
         return await executeConvert(
@@ -246,8 +258,13 @@ class InteractiveShell {
       return promptFileActions(files.single);
     }
     if (target == 'pdf' || (target == null && !interactive)) {
-      if (files.every(FileOperations.canMerge))
-        return _executeMergeFiles(files, outputPath: outputPath);
+      if (!separate && files.every(FileOperations.canMerge)) {
+        return executeMergeFiles(
+          files,
+          outputPath: outputPath,
+          offerActions: interactive || target == null,
+        );
+      }
       return batchConvert(
         files,
         target ?? 'pdf',
@@ -297,7 +314,7 @@ class InteractiveShell {
     if (explicitTarget != null) {
       if (explicitTarget == 'pdf' && allImagesOrPdfs) {
         // Merge them into PDF
-        await _executeMergeFiles(files);
+        await executeMergeFiles(files);
       } else {
         // Batch convert each
         await batchConvert(files, explicitTarget);
@@ -326,7 +343,7 @@ class InteractiveShell {
       final choice =
           (await SlashPrompt.readPlainLine())?.trim().toLowerCase() ?? '';
       if (choice.isEmpty || choice == '1' || choice == 'merge') {
-        await _executeMergeFiles(files);
+        await executeMergeFiles(files);
       } else {
         stdout.write(
           '${TerminalUI.style("Target format for all files (e.g. webp, png, pdf):", TerminalUI.bold)} ',
@@ -399,7 +416,7 @@ class InteractiveShell {
               FileCategory.image,
         );
         if (allImages) {
-          await _executeMergeFiles(supportedFiles);
+          await executeMergeFiles(supportedFiles);
           return;
         }
       }
@@ -436,7 +453,7 @@ class InteractiveShell {
       final choice =
           (await SlashPrompt.readPlainLine())?.trim().toLowerCase() ?? '';
       if (choice.isEmpty || choice == '1' || choice == 'merge') {
-        await _executeMergeFiles(supportedFiles);
+        await executeMergeFiles(supportedFiles);
       } else {
         stdout.write(
           '${TerminalUI.style("Target format (e.g. webp, png, jpg):", TerminalUI.bold)} ',
@@ -460,12 +477,17 @@ class InteractiveShell {
     }
   }
 
-  static Future<bool> _executeMergeFiles(
+  static Future<bool> executeMergeFiles(
     List<File> files, {
     String? outputPath,
+    bool offerActions = true,
   }) async {
-    outputPath ??= 'merged_${DateTime.now().millisecondsSinceEpoch}.pdf';
-    TerminalUI.step('Merging ${files.length} files into $outputPath ...');
+    if (files.length < 2) {
+      exitCode = 1;
+      TerminalUI.error('Merge requires at least two input files.');
+      return false;
+    }
+    TerminalUI.step('Merging ${files.length} files in order ...');
     final stopwatch = Stopwatch()..start();
 
     try {
@@ -481,15 +503,11 @@ class InteractiveShell {
         'Merged ${files.length} files into PDF!',
         elapsedMs: stopwatch.elapsedMilliseconds,
       );
-      await _printSavedFiles([result]);
+      await _printSavedFiles([result], offerActions: offerActions);
       return true;
     } catch (e) {
       exitCode = 1;
-      TerminalUI.error(
-        'Merge failed: $e',
-        hint:
-            'The bundled PDF engine handles merges locally; no external tools needed.',
-      );
+      TerminalUI.error('Merge failed: ${PdfEngine.errorMessage(e)}');
       return false;
     }
   }
@@ -513,7 +531,16 @@ class InteractiveShell {
       borderColor: TerminalUI.cyan,
     );
 
-    final actions = _actionsFor(category);
+    final actions = [
+      ..._actionsFor(category),
+      if (category == FileCategory.pdf || targets.contains('pdf'))
+        const _FileAction(
+          'Create scanned PDF (grayscale)',
+          _FileActionKind.scanPdf,
+        ),
+      if (category == FileCategory.pdf)
+        const _FileAction('Organize pages', _FileActionKind.organize),
+    ];
     stdout.writeln(
       TerminalUI.style('What do you want to do?', TerminalUI.bold),
     );
@@ -543,15 +570,20 @@ class InteractiveShell {
           defaultTarget: category == FileCategory.pdf ? 'png' : 'pdf',
         );
       case _FileActionKind.merge:
-        return _promptMerge(file, isPdf: category == FileCategory.pdf);
+        return _promptMerge(file);
       case _FileActionKind.split:
         return _promptSplit(file);
+      case _FileActionKind.organize:
+        return _promptOrganize(file);
       case _FileActionKind.compress:
         return _promptCompress(file);
       case _FileActionKind.watermark:
         return _promptWatermark(file);
       case _FileActionKind.exportImages:
         return _promptPdfToImages(file);
+      case _FileActionKind.scanPdf:
+        await ScanPdfCommand.invoke(['--', file.path]);
+        return true;
       case _FileActionKind.editImage:
         return _promptEditImage(file);
       case _FileActionKind.details:
@@ -568,7 +600,7 @@ class InteractiveShell {
             'Convert or export to another format',
             _FileActionKind.convert,
           ),
-          _FileAction('Merge with other PDFs', _FileActionKind.merge),
+          _FileAction('Merge with PDFs or images', _FileActionKind.merge),
           _FileAction('Split or extract pages', _FileActionKind.split),
           _FileAction('Compress to a smaller PDF', _FileActionKind.compress),
           _FileAction('Apply a text watermark', _FileActionKind.watermark),
@@ -579,10 +611,7 @@ class InteractiveShell {
         return const [
           _FileAction('Convert to another format', _FileActionKind.convert),
           _FileAction('Edit (rotate / compress)', _FileActionKind.editImage),
-          _FileAction(
-            'Merge into a PDF with other images',
-            _FileActionKind.merge,
-          ),
+          _FileAction('Merge with PDFs or images', _FileActionKind.merge),
           _FileAction('Show file details', _FileActionKind.details),
         ];
       case FileCategory.document:
@@ -617,82 +646,37 @@ class InteractiveShell {
     return result != null;
   }
 
-  static Future<bool> _promptMerge(File file, {required bool isPdf}) async {
-    final noun = isPdf ? 'PDF' : 'image';
+  static Future<bool> _promptMerge(File file) async {
     stdout.write(
-      '${TerminalUI.style('Add more ${noun}s to merge', TerminalUI.bold)} '
+      '${TerminalUI.style('Add PDFs or images to merge', TerminalUI.bold)} '
       '(space-separated paths, or drop them here): ',
     );
     final input = (await SlashPrompt.readPlainLine())?.trim() ?? '';
     if (input.isEmpty) return false;
 
-    final extras = _tokenize(input).map((path) => File(path)).toList();
-    final missing = extras.where((f) => !f.existsSync()).toList();
-    if (missing.isNotEmpty) {
-      TerminalUI.error(
-        'File not found: "${missing.first.path}"',
-        hint: 'Tip: drag & drop the files into this window.',
-      );
-      return false;
-    }
-
-    final imageExtensions = {
-      'png',
-      'jpg',
-      'jpeg',
-      'webp',
-      'bmp',
-      'gif',
-      'tiff',
-      'ico',
-    };
-    final files = [file, ...extras];
-    final invalid = files.where((f) {
-      final ext = FileUtils.getExtension(f.path);
-      return isPdf ? ext != 'pdf' : !imageExtensions.contains(ext);
-    }).toList();
-    if (invalid.isNotEmpty) {
-      TerminalUI.error(
-        'Cannot merge ${FileUtils.getFileName(invalid.first.path)} into this $noun group.',
-        hint: 'Keep all files in the same family (all PDFs or all images).',
-      );
-      return false;
-    }
-
-    return _executeMergeFiles(files);
+    return executeMergeFiles([file, ..._tokenize(input).map(File.new)]);
   }
 
   static Future<bool> _promptSplit(File file) async {
     stdout.write(
       '${TerminalUI.style('Split every N pages, or a page range', TerminalUI.bold)} '
-      '(e.g. 1, 2, or 1-3,5): ',
+      '(e.g. 2, 1-3,5, or one 3,1 for one PDF): ',
     );
-    final input = (await SlashPrompt.readPlainLine())?.trim() ?? '1';
-    if (input.isEmpty) return false;
-
+    final input = (await SlashPrompt.readPlainLine())?.trim();
+    if (input == null) return false;
     try {
-      if (input.contains(',') || input.contains('-')) {
-        final parts = await PdfEngine.splitExpression(
-          sourceFile: file,
-          expression: input,
-          onProgress: (p) =>
-              TerminalUI.printProgressBar(p, label: 'Splitting pages...'),
-        );
-        await _printParts(parts);
-      } else {
-        final every = int.tryParse(input) ?? 1;
-        final parts = await PdfEngine.splitEvery(
-          sourceFile: file,
-          every: every,
-          onProgress: (p) =>
-              TerminalUI.printProgressBar(p, label: 'Splitting pages...'),
-        );
-        await _printParts(parts);
-      }
+      final combine = input.startsWith('one ');
+      final ranges = combine || input.contains(',') || input.contains('-');
+      final parts = await splitPdf(
+        file,
+        every: ranges ? null : (input.isEmpty ? '1' : input),
+        pages: ranges ? (combine ? input.substring(4) : input) : null,
+        combine: combine,
+      );
+      await _printParts(parts);
       return true;
-    } catch (e) {
-      exitCode = 1;
-      _pdfFailure('Split', e);
+    } catch (error) {
+      _pdfFailure('Split', error);
       return false;
     }
   }
@@ -703,15 +687,24 @@ class InteractiveShell {
       '(screen, ebook, print, lossless; default ebook): ',
     );
     final level = (await SlashPrompt.readPlainLine())?.trim() ?? '';
+    return _compressPdf(file, level.isEmpty ? 'ebook' : level);
+  }
+
+  static Future<bool> _compressPdf(
+    File file,
+    String level, {
+    String? outputPath,
+  }) async {
     try {
-      final result = await PdfEngine.compress(
+      final result = await PdfEngine.compressWithReport(
         sourceFile: file,
-        level: level.isEmpty ? 'ebook' : level,
+        level: level,
+        outputPath: outputPath,
         onProgress: (p) =>
             TerminalUI.printProgressBar(p, label: 'Compressing PDF...'),
       );
-      TerminalUI.success('PDF compressed successfully!');
-      await _printSavedFiles([result]);
+      TerminalUI.success(result.summary);
+      await _printSavedFiles([result.file]);
       return true;
     } catch (e) {
       exitCode = 1;
@@ -730,11 +723,16 @@ class InteractiveShell {
 
   static Future<bool> _promptPdfToImages(File file) async {
     stdout.write(
-      '${TerminalUI.style('Image format', TerminalUI.bold)} (png, jpg, or webp; default png): ',
+      '${TerminalUI.style('Image format', TerminalUI.bold)} (png, jpg, webp, or extract; default png): ',
     );
     final format =
         (await SlashPrompt.readPlainLine())?.trim().toLowerCase() ?? '';
-    return _executePdf2Img(file, format.isEmpty ? 'png' : format);
+    return executePdfToImages(
+      file,
+      format.isEmpty ? 'png' : format,
+      extract: format == 'extract',
+      interactive: true,
+    );
   }
 
   static Future<bool> _promptEditImage(File file) async {
@@ -778,6 +776,7 @@ class InteractiveShell {
     final parsed = _parseArgs(
       tokens,
       valueOptions: {'-o', '--output', '-q', '--quality', '--to', '-t'},
+      boolFlags: {'--separate'},
     );
     final paths = parsed.positional;
     if (paths.isEmpty) throw ArgumentError('Provide a source file.');
@@ -806,8 +805,16 @@ class InteractiveShell {
     String? outputDirectory,
     int quality = 85,
   }) async {
-    if (outputDirectory != null)
-      await Directory(outputDirectory).create(recursive: true);
+    if (outputDirectory != null) {
+      final directory = Directory(outputDirectory);
+      if (!await directory.exists() &&
+          FileUtils.getExtension(outputDirectory) == targetFormat) {
+        throw ArgumentError(
+          'Choose an output directory when converting more than one file.',
+        );
+      }
+      await directory.create(recursive: true);
+    }
     TerminalUI.step(
       'Batch converting ${files.length} files to .$targetFormat ...',
     );
@@ -836,7 +843,9 @@ class InteractiveShell {
       elapsedMs: stopwatch.elapsedMilliseconds,
     );
     if (successCount > 0 && interactivePostAction) {
-      final outDir = await StorageService().getOutputDirectory();
+      final outDir = outputDirectory == null
+          ? await StorageService().getOutputDirectory()
+          : Directory(outputDirectory);
       await _offerPostAction(outDir);
     }
     if (successCount != files.length) exitCode = 1;
@@ -895,52 +904,26 @@ class InteractiveShell {
   }
 
   static Future<void> _parseMergeCommand(String args) async {
-    final tokens = _tokenize(args);
-    List<String> filePaths = [];
-    String? outPath;
-
-    for (int i = 0; i < tokens.length; i++) {
-      if (tokens[i] == '-o' || tokens[i] == '--output') {
-        if (i + 1 < tokens.length) {
-          outPath = tokens[i + 1];
-          i++;
-        }
-      } else {
-        filePaths.add(tokens[i]);
-      }
-    }
-
-    if (filePaths.length < 2) {
+    final parsed = _parseArgs(
+      _tokenize(args),
+      valueOptions: {'-o', '--output'},
+    );
+    final filePaths = parsed.positional;
+    if (stdin.hasTerminal && filePaths.length < 2) {
       stdout.write(
-        '${TerminalUI.style("Enter files to merge (or drag & drop files here):", TerminalUI.bold)} ',
+        '${TerminalUI.style('Add PDFs or images to merge', TerminalUI.bold)}: ',
       );
-      final input = (await SlashPrompt.readPlainLine())?.trim() ?? '';
-      filePaths = _tokenize(input);
-      if (filePaths.length < 2) {
-        TerminalUI.error(
-          'Merge requires at least two input files.',
-          hint:
-              'Tip: Drag and drop 2 or more files together into the terminal.',
-        );
-        return;
-      }
+      final input = await SlashPrompt.readPlainLine();
+      if (input == null) return;
+      filePaths.addAll(_tokenize(input));
     }
-
-    final files = filePaths.map((p) => File(p)).toList();
-    for (final f in files) {
-      if (!f.existsSync()) {
-        final similar = FileUtils.findSimilarFile(f.path);
-        TerminalUI.error(
-          'File not found: "${f.path}"',
-          hint: similar != null
-              ? 'Did you mean: "${similar.path}"?'
-              : 'Tip: Drag and drop files from Finder/Explorer.',
-        );
-        return;
-      }
+    if (filePaths.length < 2) {
+      throw const FormatException('Merge requires at least two input files.');
     }
-
-    await _executeMergeFiles(files, outputPath: outPath);
+    await executeMergeFiles(
+      filePaths.map(File.new).toList(),
+      outputPath: _option(parsed, ['--output', '-o']),
+    );
   }
 
   static Future<void> _parseSplitCommand(String args) async {
@@ -956,61 +939,82 @@ class InteractiveShell {
         '--output',
         '-o',
       },
+      boolFlags: {'--combine', '--allow-oversized'},
     );
+    if (parsed.positional.length > 1)
+      throw ArgumentError('Split requires exactly one PDF.');
     final file = await _requirePdf(parsed.positional.firstOrNull, 'split');
     if (file == null) return;
 
-    final pagesExpr = _option(parsed, ['--pages', '-p']);
-    final sizeRaw = _option(parsed, ['--size', '-s']);
-    final everyRaw = _option(parsed, ['--every', '-e']);
-
-    try {
-      if (pagesExpr != null) {
-        final parts = await PdfEngine.splitExpression(
-          sourceFile: file,
-          expression: pagesExpr,
-          outputDirectory: _option(parsed, ['--output', '-o']),
-          onProgress: (p) =>
-              TerminalUI.printProgressBar(p, label: 'Splitting pages...'),
-        );
-        await _printParts(parts);
-        return;
-      }
-
-      if (sizeRaw != null) {
-        final parts = await PdfEngine.splitBySize(
-          sourceFile: file,
-          maxBytes: _parseBytes(sizeRaw),
-          outputDirectory: _option(parsed, ['--output', '-o']),
-          onProgress: (p) =>
-              TerminalUI.printProgressBar(p, label: 'Measuring parts...'),
-        );
-        await _printParts(parts);
-        return;
-      }
-
-      var every = everyRaw == null ? null : int.parse(everyRaw);
-      if (every == null) {
-        stdout.write(
-          '${TerminalUI.style('Pages per part', TerminalUI.bold)} (default 1): ',
-        );
-        every =
-            int.tryParse((await SlashPrompt.readPlainLine())?.trim() ?? '1') ??
-            1;
-      }
-
-      final parts = await PdfEngine.splitEvery(
-        sourceFile: file,
-        every: every,
-        outputDirectory: _option(parsed, ['--output', '-o']),
-        onProgress: (p) =>
-            TerminalUI.printProgressBar(p, label: 'Splitting pages...'),
+    final pages = _option(parsed, ['--pages', '-p']);
+    final size = _option(parsed, ['--size', '-s']);
+    var every = _option(parsed, ['--every', '-e']);
+    final combine = _hasFlag(parsed, '--combine');
+    final allowOversized = _hasFlag(parsed, '--allow-oversized');
+    if (pages == null &&
+        size == null &&
+        every == null &&
+        !combine &&
+        !allowOversized &&
+        stdin.hasTerminal) {
+      stdout.write(
+        '${TerminalUI.style('Pages per part', TerminalUI.bold)} (default 1): ',
       );
-      await _printParts(parts);
-    } catch (e) {
-      exitCode = 1;
-      _pdfFailure('Split', e);
+      final answer = (await SlashPrompt.readPlainLine())?.trim();
+      if (answer == null) return;
+      if (answer.isNotEmpty) every = answer;
     }
+    await _printParts(
+      await splitPdf(
+        file,
+        every: every,
+        pages: pages,
+        size: size,
+        combine: combine,
+        allowOversized: allowOversized,
+        output: _option(parsed, ['--output', '-o']),
+      ),
+    );
+  }
+
+  static Future<List<File>> splitPdf(
+    File file, {
+    String? every,
+    String? pages,
+    String? size,
+    String? output,
+    bool combine = false,
+    bool allowOversized = false,
+  }) async {
+    final count = every == null ? null : int.tryParse(every.trim());
+    if (every != null && count == null) {
+      throw const FormatException(
+        'Pages per part must be a positive whole number.',
+      );
+    }
+    final byteLimit = size == null ? null : _parseBytes(size);
+    final parts = await PdfEngine.split(
+      sourceFile: file,
+      every: count,
+      expression: pages,
+      maxBytes: byteLimit,
+      combineRanges: combine,
+      allowOversizedPages: allowOversized,
+      outputDirectory: output,
+      onProgress: (value) =>
+          TerminalUI.printProgressBar(value, label: 'Splitting pages...'),
+    );
+    if (byteLimit != null && allowOversized) {
+      final oversized = parts
+          .where((part) => part.lengthSync() > byteLimit)
+          .length;
+      if (oversized > 0) {
+        TerminalUI.step(
+          '$oversized single-page parts exceed the target size and were retained.',
+        );
+      }
+    }
+    return parts;
   }
 
   static Future<void> _parseExtractCommand(String args) async {
@@ -1056,73 +1060,119 @@ class InteractiveShell {
   static Future<void> _parseOrganizeCommand(String args) async {
     final parsed = _parseArgs(
       _tokenize(args),
-      valueOptions: {'--order', '--delete', '--output', '-o'},
+      valueOptions: {'--order', '--delete', '--rotate', '-r', '--output', '-o'},
     );
     final file = await _requirePdf(parsed.positional.firstOrNull, 'organize');
     if (file == null) return;
 
     var order = _option(parsed, ['--order']);
     final delete = _option(parsed, ['--delete']);
-    if (order == null && delete == null && parsed.positional.length >= 2) {
-      order = parsed.positional[1];
-    }
-
-    if (order == null && delete == null) {
-      stdout.write(
-        '${TerminalUI.style('New page order', TerminalUI.bold)} (e.g. 3,1,2; blank to delete pages): ',
-      );
-      final input = (await SlashPrompt.readPlainLine())?.trim() ?? '';
-      if (input.isEmpty) {
-        stdout.write(
-          '${TerminalUI.style('Pages to delete', TerminalUI.bold)} (e.g. 2,5): ',
+    final rotate = _option(parsed, ['--rotate', '-r']);
+    final outputPath = _option(parsed, ['--output', '-o']);
+    final extra = parsed.positional.skip(1).toList();
+    if (extra.isNotEmpty) {
+      if (extra.length != 1 ||
+          order != null ||
+          delete != null ||
+          !RegExp(r'^[\d,\s-]+$').hasMatch(extra.single)) {
+        throw const FormatException(
+          'Provide exactly one PDF and an optional page order.',
         );
-        final removed = (await SlashPrompt.readPlainLine())?.trim() ?? '';
-        if (removed.isEmpty) return;
-        return _runOrganize(file, delete: removed);
       }
-      return _runOrganize(file, order: input);
+      order = extra.single;
     }
 
-    await _runOrganize(
+    if (order == null &&
+        delete == null &&
+        rotate == null &&
+        stdin.hasTerminal) {
+      await _promptOrganize(file, outputPath: outputPath);
+    } else {
+      await _runOrganize(
+        file,
+        order: order,
+        delete: delete,
+        rotate: rotate,
+        outputPath: outputPath,
+      );
+    }
+  }
+
+  static Future<bool> _promptOrganize(File file, {String? outputPath}) async {
+    stdout.write(
+      'New page order (e.g. 3,1,2, or Enter to keep current order): ',
+    );
+    final order = (await SlashPrompt.readPlainLine())?.trim();
+    if (order == null) return false;
+    String? delete;
+    if (order.isEmpty) {
+      stdout.write('Pages to delete (e.g. 2,5, or Enter to keep all pages): ');
+      delete = (await SlashPrompt.readPlainLine())?.trim();
+      if (delete == null) return false;
+    }
+    stdout.write(
+      'Clockwise rotations in output order (e.g. 90,0,270, or Enter to skip): ',
+    );
+    final rotate = (await SlashPrompt.readPlainLine())?.trim();
+    if (rotate == null ||
+        (order.isEmpty && delete!.isEmpty && rotate.isEmpty)) {
+      return false;
+    }
+    return _runOrganize(
       file,
-      order: order,
-      delete: delete,
-      outputPath: _option(parsed, ['--output', '-o']),
+      order: order.isEmpty ? null : order,
+      delete: delete == null || delete.isEmpty ? null : delete,
+      rotate: rotate.isEmpty ? null : rotate,
+      outputPath: outputPath,
     );
   }
 
-  static Future<void> _runOrganize(
+  static Future<File> organizePdf(
     File file, {
     String? order,
     String? delete,
+    String? rotate,
+    String? outputPath,
+    void Function(double)? onProgress,
+  }) => PdfEngine.organize(
+    sourceFile: file,
+    order: order,
+    delete: delete,
+    rotations: [
+      for (final value in rotate?.split(',') ?? const <String>[])
+        int.tryParse(value.trim()) ??
+            (throw const FormatException(
+              'Enter clockwise rotations as a comma-separated list of degrees.',
+            )),
+    ],
+    outputPath: outputPath,
+    onProgress: onProgress,
+  );
+
+  static Future<bool> _runOrganize(
+    File file, {
+    String? order,
+    String? delete,
+    String? rotate,
     String? outputPath,
   }) async {
-    if (order != null && delete != null) {
-      TerminalUI.error('Choose either --order or --delete, not both.');
-      return;
-    }
-
     try {
-      final result = order != null
-          ? await PdfEngine.organize(
-              sourceFile: file,
-              order: order,
-              outputPath: outputPath,
-              onProgress: (p) =>
-                  TerminalUI.printProgressBar(p, label: 'Reordering pages...'),
-            )
-          : await PdfEngine.deletePages(
-              sourceFile: file,
-              expression: delete!,
-              outputPath: outputPath,
-              onProgress: (p) =>
-                  TerminalUI.printProgressBar(p, label: 'Removing pages...'),
-            );
+      final result = await organizePdf(
+        file,
+        order: order,
+        delete: delete,
+        rotate: rotate,
+        outputPath: outputPath,
+        onProgress: (p) =>
+            TerminalUI.printProgressBar(p, label: 'Organizing pages...'),
+      );
       TerminalUI.success('Pages organized successfully!');
       await _printSavedFiles([result]);
+      return true;
     } catch (e) {
       exitCode = 1;
       _pdfFailure('Organize', e);
+      return false;
     }
   }
 
@@ -1173,29 +1223,22 @@ class InteractiveShell {
       _tokenize(args),
       valueOptions: {'--level', '-l', '--output', '-o'},
     );
+    final flagLevel = _option(parsed, ['--level', '-l']);
+    if (parsed.positional.length > (flagLevel == null ? 2 : 1)) {
+      throw const FormatException(
+        'Use /compress <pdf> [level] [-o output.pdf].',
+      );
+    }
     final file = await _requirePdf(parsed.positional.firstOrNull, 'compress');
     if (file == null) return;
-
-    var level = _option(parsed, ['--level', '-l']);
-    if (level == null && parsed.positional.length >= 2) {
-      level = parsed.positional[1];
-    }
-    level ??= 'ebook';
-
-    try {
-      final result = await PdfEngine.compress(
-        sourceFile: file,
-        level: level,
-        outputPath: _option(parsed, ['--output', '-o']),
-        onProgress: (p) =>
-            TerminalUI.printProgressBar(p, label: 'Compressing PDF...'),
-      );
-      TerminalUI.success('PDF compressed successfully!');
-      await _printSavedFiles([result]);
-    } catch (e) {
-      exitCode = 1;
-      _pdfFailure('Compress', e);
-    }
+    final level =
+        flagLevel ??
+        (parsed.positional.length == 2 ? parsed.positional[1] : 'ebook');
+    await _compressPdf(
+      file,
+      level,
+      outputPath: _option(parsed, ['--output', '-o']),
+    );
   }
 
   static Future<void> _parseCropCommand(String args) async {
@@ -1907,81 +1950,108 @@ class InteractiveShell {
   static Future<void> _parsePdf2ImgCommand(String args) async {
     final parsed = _parseArgs(
       _tokenize(args),
-      valueOptions: {'--to', '-t', '--dpi', '--output', '-o'},
+      valueOptions: {'--to', '-t', '--dpi', '--output', '-o', '--password'},
+      boolFlags: {'--extract'},
     );
     final file = await _requirePdf(
       parsed.positional.firstOrNull,
-      'export pages',
+      'export images',
     );
     if (file == null) return;
 
-    var fmt =
-        _option(parsed, ['--to', '-t']) ??
-        (parsed.positional.length >= 2 ? parsed.positional[1] : null);
-    if (fmt == null) {
+    final extract = _hasFlag(parsed, '--extract');
+    final format = _option(parsed, ['--to', '-t']);
+    final resolution = _option(parsed, ['--dpi']);
+    if (extract &&
+        (parsed.positional.length > 1 ||
+            format != null ||
+            resolution != null)) {
+      throw const FormatException(
+        'DPI and format only apply to rendered pages.',
+      );
+    }
+    if (parsed.positional.length > 3) {
+      throw const FormatException('Use /pdf2img <pdf> [format] [dpi].');
+    }
+    var fmt = format ?? parsed.positional.elementAtOrNull(1);
+    if (fmt == null && !extract && parsed.options.isEmpty) {
       stdout.write(
         '${TerminalUI.style('Output format', TerminalUI.bold)} (png, jpg, or webp; default png): ',
       );
-      fmt = (await SlashPrompt.readPlainLine())?.trim() ?? 'png';
+      fmt = (await SlashPrompt.readPlainLine())?.trim();
     }
-
-    final dpi = int.parse(
-      _option(parsed, ['--dpi']) ??
-          (parsed.positional.length > 2 ? parsed.positional[2] : '150'),
+    final dpi = int.tryParse(
+      resolution ?? parsed.positional.elementAtOrNull(2) ?? '150',
     );
-    final rawOutput = _option(parsed, ['--output', '-o']);
-    final outputExt = rawOutput == null
-        ? ''
-        : FileUtils.getExtension(rawOutput);
-    final explicitFile =
-        rawOutput != null &&
-        !Directory(rawOutput).existsSync() &&
-        ['png', 'jpg', 'jpeg', 'webp'].contains(outputExt);
-
-    await _executePdf2Img(
+    if (dpi == null) throw const FormatException('DPI must be an integer.');
+    await executePdfToImages(
       file,
-      fmt.isEmpty ? 'png' : fmt,
+      fmt == null || fmt.isEmpty ? 'png' : fmt,
       dpi: dpi,
-      outputDirectory: explicitFile ? File(rawOutput).parent.path : rawOutput,
-      explicitOutputFile: explicitFile ? rawOutput : null,
+      extract: extract,
+      password: _option(parsed, ['--password']),
+      outputPath: _option(parsed, ['--output', '-o']),
+      interactive: true,
     );
   }
 
-  static Future<bool> _executePdf2Img(
+  static Future<bool> executePdfToImages(
     File file,
-    String fmt, {
+    String format, {
     int dpi = 150,
-    String? outputDirectory,
-    String? explicitOutputFile,
+    bool extract = false,
+    String? password,
+    String? outputPath,
+    bool interactive = false,
   }) async {
-    TerminalUI.step('Rasterizing PDF pages to .$fmt ($dpi DPI) ...');
+    final outputExt = outputPath == null
+        ? ''
+        : FileUtils.getExtension(outputPath);
+    final namedFile =
+        outputPath != null &&
+        !Directory(outputPath).existsSync() &&
+        !outputPath.endsWith('/') &&
+        !(Platform.isWindows && outputPath.endsWith('\\')) &&
+        ['png', 'jpg', 'jpeg', 'webp'].contains(outputExt);
+    final label = extract
+        ? 'Extracting embedded images'
+        : 'Rasterizing PDF pages to .$format ($dpi DPI)';
+    final unit = extract ? 'image' : 'page';
+    void progress(double value) =>
+        TerminalUI.printProgressBar(value, label: '$label...');
     final stopwatch = Stopwatch()..start();
     try {
-      final results = await PdfEngine.renderPages(
-        sourceFile: file,
-        targetFormat: fmt,
-        dpi: dpi,
-        outputDirectory: outputDirectory,
-        firstPageOutputPath: explicitOutputFile,
-        onProgress: (p) =>
-            TerminalUI.printProgressBar(p, label: 'Rasterizing pages...'),
-      );
-
-      stopwatch.stop();
-
+      if (extract && namedFile) {
+        throw ArgumentError('Choose an output directory for embedded images.');
+      }
+      TerminalUI.step('$label ...');
+      final results = extract
+          ? await PdfExtendedTools.extractImages(
+              sourceFile: file,
+              outputDirectory: outputPath,
+              password: password,
+              onProgress: progress,
+            )
+          : await PdfEngine.renderPages(
+              sourceFile: file,
+              targetFormat: format,
+              dpi: dpi,
+              outputDirectory: namedFile
+                  ? File(outputPath).parent.path
+                  : outputPath,
+              firstPageOutputPath: namedFile ? outputPath : null,
+              password: password,
+              onProgress: progress,
+            );
       TerminalUI.success(
-        'Exported ${results.length} page${results.length == 1 ? '' : 's'}!',
+        'Exported ${results.length} $unit${results.length == 1 ? '' : 's'}!',
         elapsedMs: stopwatch.elapsedMilliseconds,
       );
-      await _printSavedFiles(results);
+      await _printSavedFiles(results, offerActions: interactive);
       return true;
     } catch (e) {
       exitCode = 1;
-      TerminalUI.error(
-        'PDF rasterization failed: ${PdfEngine.errorMessage(e)}',
-        hint:
-            'The bundled engine handles this locally; no native tools needed.',
-      );
+      TerminalUI.error('PDF image export failed: ${PdfEngine.errorMessage(e)}');
       return false;
     }
   }
@@ -2066,6 +2136,8 @@ class InteractiveShell {
         sourceFile: file,
         targetFormat: targetFormat ?? ext,
         outputPath: outputPath,
+        editing: true,
+        onOriginalRetained: TerminalUI.step,
         imageOptions: ImageEditOptions(
           rotationDegrees: rot,
           flipHorizontal: flipHorizontal,
@@ -2190,44 +2262,39 @@ class InteractiveShell {
     final revealLabel = Platform.isMacOS
         ? 'Reveal in Finder'
         : (Platform.isWindows ? 'Reveal in Explorer' : 'Reveal in folder');
+    final raw = TerminalMode.tryRaw();
+    final continueLabel = raw == null
+        ? '[Enter] Continue (press Enter after a choice)'
+        : '[Enter] Continue';
 
-    if (dir != null) {
-      stdout.write(
-        '  ${TerminalUI.style("[r] $revealLabel", TerminalUI.brightAmber + TerminalUI.bold)}'
-        '  ${TerminalUI.style("·", TerminalUI.darkGray)}'
-        '  ${TerminalUI.style("[Enter] Continue", TerminalUI.gray)} › ',
-      );
-    } else if (fileList != null) {
-      stdout.write(
-        '  ${TerminalUI.style("[o] Open first file", TerminalUI.brightCyan + TerminalUI.bold)}'
-        '  ${TerminalUI.style("·", TerminalUI.darkGray)}'
-        '  ${TerminalUI.style("[r] $revealLabel", TerminalUI.brightAmber + TerminalUI.bold)}'
-        '  ${TerminalUI.style("·", TerminalUI.darkGray)}'
-        '  ${TerminalUI.style("[Enter] Continue", TerminalUI.gray)} › ',
-      );
-    } else if (singleFile != null) {
-      stdout.write(
-        '  ${TerminalUI.style("[o] Open file", TerminalUI.brightCyan + TerminalUI.bold)}'
-        '  ${TerminalUI.style("·", TerminalUI.darkGray)}'
-        '  ${TerminalUI.style("[r] $revealLabel", TerminalUI.brightAmber + TerminalUI.bold)}'
-        '  ${TerminalUI.style("·", TerminalUI.darkGray)}'
-        '  ${TerminalUI.style("[Enter] Continue", TerminalUI.gray)} › ',
-      );
-    }
-
-    final previousLineMode = stdin.lineMode;
-    final previousEchoMode = stdin.echoMode;
     try {
-      stdin.lineMode = false;
-      stdin.echoMode = false;
-
+      final openLabel = dir != null
+          ? null
+          : fileList != null
+          ? '[o] Open first file'
+          : '[o] Open file';
+      final separator = TerminalUI.style('·', TerminalUI.darkGray);
+      final actions = [
+        if (openLabel != null)
+          TerminalUI.style(openLabel, TerminalUI.brightCyan + TerminalUI.bold),
+        TerminalUI.style(
+          '[r] $revealLabel',
+          TerminalUI.brightAmber + TerminalUI.bold,
+        ),
+        TerminalUI.style(continueLabel, TerminalUI.gray),
+      ];
+      stdout.write('  ${actions.join('  $separator  ')} › ');
       final byte = await SlashPrompt.readByte();
       if (![10, 13, 111, 79, 114, 82].contains(byte)) {
         // A new drop/command belongs to the next prompt. Never eat its first byte.
         SlashPrompt.pushBack(byte);
       }
       // Clear prompt line
-      stdout.write('\r\x1B[2K');
+      if (stdout.supportsAnsiEscapes) {
+        stdout.write('\r\x1B[2K');
+      } else {
+        stdout.writeln();
+      }
 
       if (dir != null) {
         if (byte == 114 || byte == 82 || byte == 111 || byte == 79) {
@@ -2275,13 +2342,8 @@ class InteractiveShell {
           }
         }
       }
-    } catch (_) {
-      // Graceful fallback if terminal doesn't support raw mode
     } finally {
-      try {
-        stdin.lineMode = previousLineMode;
-        stdin.echoMode = previousEchoMode;
-      } catch (_) {}
+      raw?.restore();
     }
   }
 
@@ -2450,14 +2512,17 @@ class InteractiveShell {
     return (value * multiplier).round();
   }
 
-  static Future<void> _printSavedFiles(List<File> files) async {
+  static Future<void> _printSavedFiles(
+    List<File> files, {
+    bool offerActions = true,
+  }) async {
     for (final file in files) {
       stdout.writeln(
         '  ${TerminalUI.style('Saved:', TerminalUI.gray)} ${file.path} '
         '(${FileUtils.formatBytes(file.lengthSync())})',
       );
     }
-    if (files.isNotEmpty) {
+    if (offerActions && files.isNotEmpty) {
       await _offerPostAction(files);
     }
   }
@@ -2493,7 +2558,9 @@ enum _FileActionKind {
   convert,
   merge,
   split,
+  organize,
   compress,
+  scanPdf,
   watermark,
   exportImages,
   editImage,

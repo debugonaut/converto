@@ -160,7 +160,17 @@ def validate_conversion(source, dest, target):
 
     if source.suffix in image_sources and target!='pdf':
         with Image.open(source) as original,Image.open(dest) as result:
-            assert original.size==result.size, f'Image dimensions changed: {original.size} to {result.size}'
+            if target == 'ico':
+                edge = min(256, max(16, *original.size))
+                assert result.size == (edge, edge), f'Wrong ICO canvas size: {result.size}'
+                if max(original.size) <= edge and original.width != original.height:
+                    rgba = result.convert('RGBA')
+                    if original.width < edge:
+                        assert rgba.getchannel('A').crop((0, 0, 1, edge)).getextrema() == (0, 0)
+                    elif original.height < edge:
+                        assert rgba.getchannel('A').crop((0, 0, edge, 1)).getextrema() == (0, 0)
+            else:
+                assert original.size==result.size, f'Image dimensions changed: {original.size} to {result.size}'
             if target in ['png','tiff']:
                 def composite(im):
                     rgba=im.convert('RGBA')

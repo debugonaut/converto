@@ -2,6 +2,7 @@ import 'dart:io';
 import '../lib/core/constants/app_version.dart';
 import 'package:args/args.dart';
 import 'package:converto/core/terminal/slash_prompt.dart';
+import 'package:converto/core/terminal/scan_pdf_command.dart';
 import 'package:converto/core/terminal/terminal_input.dart';
 import 'package:args/command_runner.dart';
 import 'package:converto/core/constants/format_types.dart';
@@ -13,7 +14,6 @@ import 'package:converto/models/edit_options.dart';
 import 'package:converto/services/converters/image_converter.dart';
 import 'package:converto/services/converters/pdf_converter.dart';
 import 'package:converto/services/pdf/pdf_engine.dart';
-import 'package:converto/services/file_operations.dart';
 
 Future<void> main(List<String> args) async {
   try {
@@ -59,6 +59,7 @@ Future<void> _run(List<String> args) async {
 
     const knownCommands = {
       'convert',
+      'scan-pdf',
       'merge',
       'split',
       'extract',
@@ -105,6 +106,7 @@ Future<void> _run(List<String> args) async {
           'Converto - 100% Offline Local File Converter CLI for Android, Windows, macOS, and Linux.',
         )
         ..addCommand(ConvertCommand())
+        ..addCommand(ScanPdfCommand())
         ..addCommand(MergeCommand())
         ..addCommand(SplitCommand())
         ..addCommand(ExtractCommand())
@@ -159,6 +161,12 @@ class ConvertCommand extends Command {
         abbr: 'q',
         defaultsTo: '85',
         help: 'Compression quality (1-100) for image output',
+      )
+      ..addFlag(
+        'separate',
+        negatable: false,
+        help:
+            'Save one PDF per input. Supply an output directory for multiple files.',
       );
   }
 
@@ -172,64 +180,18 @@ class ConvertCommand extends Command {
       );
     }
 
-    final sourcePath = InteractiveShell.sanitizeToken(rest.first);
-    final sourceFile = File(sourcePath);
-    if (!sourceFile.existsSync() && !Directory(sourcePath).existsSync()) {
-      final similar = FileUtils.findSimilarFile(sourcePath);
-      TerminalUI.error(
-        'File not found at "$sourcePath"',
-        hint: similar != null
-            ? 'Did you mean: "${similar.path}"?\n   Tip: You can simply drag and drop the file directly into this terminal window!'
-            : 'Tip: You can simply drag and drop the file directly into this terminal window!',
-      );
-      exit(1);
-    }
-
-    final targetFormat = argResults!['to'] as String;
-    final outputPath = argResults!['output'] as String?;
-    final quality = int.parse(argResults!['quality'] as String? ?? '85');
-    if (rest.length > 1 || Directory(sourcePath).existsSync()) {
-      final ok = await InteractiveShell.handleArguments([
-        ...rest.map(InteractiveShell.sanitizeToken),
-        targetFormat,
-        if (outputPath != null) ...['-o', outputPath],
-        '-q',
-        '$quality',
-      ]);
-      exitCode = ok ? 0 : 1;
-      return;
-    }
-
-    final fromExt = FileUtils.getExtension(sourceFile.path);
-    TerminalUI.step(
-      'Converting ${sourceFile.path} (.$fromExt) → .$targetFormat ...',
-    );
-
-    final stopwatch = Stopwatch()..start();
-
-    File? result;
-    final String engineName = 'Local Conversion Engine';
-    final inBytes = sourceFile.lengthSync();
-
-    result = await FileOperations.convert(
-      sourceFile: sourceFile,
-      targetFormat: targetFormat,
-      outputPath: outputPath,
-      quality: quality,
-      onProgress: _printProgress,
-    );
-
-    stopwatch.stop();
-
-    TerminalUI.printSummaryCard(
-      action: 'Convert (.$fromExt → .$targetFormat)',
-      inputPath: sourceFile.path,
-      inputBytes: inBytes,
-      outputPath: result.path,
-      outputBytes: result.lengthSync(),
-      elapsedMs: stopwatch.elapsedMilliseconds,
-      engineName: engineName,
-    );
+    final output = argResults!.option('output');
+    final ok = await InteractiveShell.handleArguments([
+      '--to',
+      argResults!.option('to')!,
+      if (output != null) ...['--output', output],
+      '--quality',
+      argResults!.option('quality')!,
+      if (argResults!.flag('separate')) '--separate',
+      '--',
+      ...rest,
+    ]);
+    exitCode = ok ? 0 : 1;
   }
 }
 
@@ -245,8 +207,8 @@ class MergeCommand extends Command {
     argParser..addOption(
       'output',
       abbr: 'o',
-      mandatory: true,
-      help: 'Output PDF file path',
+      help:
+          'Output PDF file or directory (default: merged.pdf in Converto output)',
     );
   }
 
@@ -257,34 +219,12 @@ class MergeCommand extends Command {
       throw UsageException('Merge requires at least two input files.', usage);
     }
 
-    final files = rest
-        .map((p) => File(InteractiveShell.sanitizeToken(p)))
-        .toList();
-    for (final f in files) {
-      if (!f.existsSync()) {
-        TerminalUI.error('File not found at ${f.path}');
-        exit(1);
-      }
-    }
-
-    final outputPath = argResults!['output'] as String;
-    TerminalUI.step('Merging ${files.length} files into $outputPath ...');
-
-    final stopwatch = Stopwatch()..start();
-    final result = await FileOperations.merge(
-      files: files,
-      outputPath: outputPath,
-      onProgress: _printProgress,
+    final ok = await InteractiveShell.executeMergeFiles(
+      rest.map((path) => File(InteractiveShell.sanitizeToken(path))).toList(),
+      outputPath: argResults!.option('output'),
+      offerActions: false,
     );
-
-    stopwatch.stop();
-    TerminalUI.success(
-      'Merged ${files.length} files successfully!',
-      elapsedMs: stopwatch.elapsedMilliseconds,
-    );
-    stdout.writeln(
-      '  ${TerminalUI.style("Saved:", TerminalUI.gray)} ${result.path} (${FileUtils.formatBytes(result.lengthSync())})',
-    );
+    exitCode = ok ? 0 : 1;
   }
 }
 
@@ -310,39 +250,34 @@ class SplitCommand extends _PdfToolCommand {
         abbr: 's',
         help: 'Maximum size per part, e.g. 5MB or 500KB',
       )
+      ..addFlag(
+        'combine',
+        negatable: false,
+        help: 'Save selected pages in one PDF. Use with --pages.',
+      )
+      ..addFlag(
+        'allow-oversized',
+        negatable: false,
+        help: 'Keep an oversized page in its own part. Use with --size.',
+      )
       ..addOption('output', abbr: 'o', help: 'Output directory');
   }
 
   @override
   Future<String> execute(File source) async {
-    final pages = argResults!['pages'] as String?;
-    final size = argResults!['size'] as String?;
-    final every = argResults!['every'] as String?;
-
-    late final List<File> parts;
-    if (pages != null) {
-      parts = await PdfEngine.splitExpression(
-        sourceFile: source,
-        expression: pages,
-        outputDirectory: argResults!['output'] as String?,
-        onProgress: _printProgress,
-      );
-    } else if (size != null) {
-      parts = await PdfEngine.splitBySize(
-        sourceFile: source,
-        maxBytes: _parseBytes(size),
-        outputDirectory: argResults!['output'] as String?,
-        onProgress: _printProgress,
-      );
-    } else {
-      parts = await PdfEngine.splitEvery(
-        sourceFile: source,
-        every: int.parse(every ?? '1'),
-        outputDirectory: argResults!['output'] as String?,
-        onProgress: _printProgress,
-      );
+    final args = argResults!;
+    if (args.rest.length != 1) {
+      throw ArgumentError('Split requires exactly one PDF.');
     }
-
+    final parts = await InteractiveShell.splitPdf(
+      source,
+      every: args.option('every'),
+      pages: args.option('pages'),
+      size: args.option('size'),
+      combine: args.flag('combine'),
+      allowOversized: args.flag('allow-oversized'),
+      output: args.option('output'),
+    );
     _printSaved(parts);
     return 'Split into ${parts.length} PDF${parts.length == 1 ? '' : 's'}!';
   }
@@ -385,7 +320,7 @@ class OrganizeCommand extends _PdfToolCommand {
   @override
   final name = 'organize';
   @override
-  final description = 'Reorder pages, or delete selected pages.';
+  final description = 'Reorder, rotate, or delete PDF pages.';
 
   @override
   void configure(ArgParser parser) {
@@ -395,33 +330,30 @@ class OrganizeCommand extends _PdfToolCommand {
         help: 'New one-based order, e.g. "3,1,2" (omit pages to remove)',
       )
       ..addOption('delete', help: 'Pages to delete, e.g. "2,5"')
+      ..addOption(
+        'rotate',
+        abbr: 'r',
+        help:
+            'Clockwise angles in the output order, e.g. "90,0,270". '
+            'Use one angle per retained page.',
+      )
       ..addOption('output', abbr: 'o', help: 'Output PDF path');
   }
 
   @override
   Future<String> execute(File source) async {
-    final order = argResults!['order'] as String?;
-    final delete = argResults!['delete'] as String?;
-    if (order == null && delete == null) {
-      throw UsageException('Provide --order or --delete.', usage);
+    final args = argResults!;
+    if (args.rest.length != 1) {
+      throw UsageException('Provide exactly one PDF.', usage);
     }
-    if (order != null && delete != null) {
-      throw UsageException('Use either --order or --delete, not both.', usage);
-    }
-
-    final result = order != null
-        ? await PdfEngine.organize(
-            sourceFile: source,
-            order: order,
-            outputPath: argResults!['output'] as String?,
-            onProgress: _printProgress,
-          )
-        : await PdfEngine.deletePages(
-            sourceFile: source,
-            expression: delete!,
-            outputPath: argResults!['output'] as String?,
-            onProgress: _printProgress,
-          );
+    final result = await InteractiveShell.organizePdf(
+      source,
+      order: args.option('order'),
+      delete: args.option('delete'),
+      rotate: args.option('rotate'),
+      outputPath: args.option('output'),
+      onProgress: _printProgress,
+    );
     _printSaved([result]);
     return 'Pages organized successfully!';
   }
@@ -500,6 +432,17 @@ class CompressCommand extends _PdfToolCommand {
   final description = 'Shrink a PDF locally (screen, ebook, print, lossless).';
 
   @override
+  Future<void> run() async {
+    if (argResults!.rest.length > 1) {
+      throw UsageException(
+        'Provide one input PDF and use --output for the destination.',
+        usage,
+      );
+    }
+    await super.run();
+  }
+
+  @override
   void configure(ArgParser parser) {
     parser
       ..addOption(
@@ -513,20 +456,14 @@ class CompressCommand extends _PdfToolCommand {
 
   @override
   Future<String> execute(File source) async {
-    final result = await PdfEngine.compress(
+    final result = await PdfEngine.compressWithReport(
       sourceFile: source,
       level: argResults!['level'] as String,
       outputPath: argResults!['output'] as String?,
       onProgress: _printProgress,
     );
-    _printSaved([result]);
-    final before = source.lengthSync();
-    final after = result.lengthSync();
-    if (after >= before) {
-      return 'PDF optimized (no size reduction: ${FileUtils.formatBytes(before)} → ${FileUtils.formatBytes(after)})';
-    }
-    final saved = before > 0 ? ((before - after) / before * 100) : 0;
-    return 'Compressed ${saved.toStringAsFixed(1)}% (${FileUtils.formatBytes(before)} → ${FileUtils.formatBytes(after)})';
+    _printSaved([result.file]);
+    return result.summary;
   }
 }
 
@@ -1173,8 +1110,7 @@ class PdfToImageCommand extends Command {
   @override
   final name = 'pdf2img';
   @override
-  final description =
-      'Rasterize PDF pages into high-DPI images (PNG/JPG/WebP).';
+  final description = 'Render PDF pages or extract embedded images.';
 
   PdfToImageCommand() {
     argParser
@@ -1182,69 +1118,45 @@ class PdfToImageCommand extends Command {
         'to',
         abbr: 't',
         defaultsTo: 'png',
-        help: 'Output format (png, jpg, or webp)',
+        help: 'Page format (png, jpg, or webp)',
       )
       ..addOption('dpi', defaultsTo: '150', help: 'Rendering DPI resolution')
+      ..addFlag(
+        'extract',
+        negatable: false,
+        help: 'Extract embedded images in their supported encoding',
+      )
+      ..addOption('password', help: 'Password for an encrypted PDF')
       ..addOption(
         'output',
         abbr: 'o',
-        help: 'Output directory, or a .png/.jpg/.webp path for page 1',
+        help: 'Output directory, or an image path for rendered page 1',
       );
   }
 
   @override
   Future<void> run() async {
-    final rest = argResults!.rest;
-    if (rest.isEmpty) {
-      throw UsageException('Please provide a PDF file path.', usage);
+    final args = argResults!;
+    if (args.rest.length != 1) {
+      throw UsageException('Provide exactly one PDF file path.', usage);
     }
-
-    final sourceFile = File(InteractiveShell.sanitizeToken(rest.first));
-    if (!sourceFile.existsSync()) {
-      TerminalUI.error('File not found at ${sourceFile.path}');
-      exit(1);
+    final extract = args.flag('extract');
+    if (extract && (args.wasParsed('dpi') || args.wasParsed('to'))) {
+      throw UsageException(
+        'DPI and format only apply to rendered pages.',
+        usage,
+      );
     }
-
-    final targetFormat = argResults!['to'] as String;
-    final dpi = int.parse(argResults!['dpi'] as String? ?? '150');
-    final outputPath = argResults!['output'] as String?;
-    final outputExt = outputPath == null
-        ? ''
-        : FileUtils.getExtension(outputPath);
-    final explicitFile =
-        outputPath != null &&
-        !Directory(outputPath).existsSync() &&
-        ['png', 'jpg', 'jpeg', 'webp'].contains(outputExt);
-
-    TerminalUI.step(
-      'Rasterizing ${sourceFile.path} to .$targetFormat ($dpi DPI) ...',
+    final dpi = int.tryParse(args.option('dpi')!);
+    if (dpi == null) throw UsageException('DPI must be an integer.', usage);
+    await InteractiveShell.executePdfToImages(
+      _requirePdf(args.rest.single),
+      args.option('to')!,
+      dpi: dpi,
+      extract: extract,
+      password: args.option('password'),
+      outputPath: args.option('output'),
     );
-    final stopwatch = Stopwatch()..start();
-
-    try {
-      final results = await PdfEngine.renderPages(
-        sourceFile: sourceFile,
-        targetFormat: targetFormat,
-        dpi: dpi,
-        outputDirectory: explicitFile
-            ? File(outputPath).parent.path
-            : outputPath,
-        firstPageOutputPath: explicitFile ? outputPath : null,
-        onProgress: _printProgress,
-      );
-
-      stopwatch.stop();
-      TerminalUI.success(
-        'Exported ${results.length} page${results.length == 1 ? '' : 's'}!',
-        elapsedMs: stopwatch.elapsedMilliseconds,
-      );
-      _printSaved(results);
-    } catch (e) {
-      TerminalUI.error(
-        'PDF rasterization failed: ${PdfEngine.errorMessage(e)}',
-      );
-      exit(1);
-    }
   }
 }
 
@@ -1265,6 +1177,7 @@ class EditImageCommand extends Command {
       )
       ..addFlag('flip-h', defaultsTo: false, help: 'Flip image horizontally')
       ..addFlag('flip-v', defaultsTo: false, help: 'Flip image vertically')
+      ..addOption('crop', help: 'Crop rectangle as x,y,width,height in pixels')
       ..addOption(
         'quality',
         abbr: 'q',
@@ -1295,12 +1208,26 @@ class EditImageCommand extends Command {
     final fromExt = FileUtils.getExtension(sourceFile.path);
     final targetFormat = (argResults!['to'] as String?) ?? fromExt;
     final outputPath = argResults!['output'] as String?;
+    final crop = (argResults!['crop'] as String?)
+        ?.split(',')
+        .map((value) => int.tryParse(value.trim()))
+        .toList();
+    if (crop != null && (crop.length != 4 || crop.contains(null))) {
+      throw UsageException(
+        'Enter a crop rectangle as x,y,width,height.',
+        usage,
+      );
+    }
 
     final options = ImageEditOptions(
       rotationDegrees: rotate,
       flipHorizontal: flipH,
       flipVertical: flipV,
       compressionQuality: quality,
+      cropX: crop?[0],
+      cropY: crop?[1],
+      cropWidth: crop?[2],
+      cropHeight: crop?[3],
     );
 
     TerminalUI.step(
@@ -1313,6 +1240,8 @@ class EditImageCommand extends Command {
       targetFormat: targetFormat,
       imageOptions: options,
       outputPath: outputPath,
+      editing: true,
+      onOriginalRetained: TerminalUI.step,
       onProgress: _printProgress,
     );
 
@@ -1447,26 +1376,6 @@ void _printSaved(List<File> files) {
       '(${FileUtils.formatBytes(file.lengthSync())})',
     );
   }
-}
-
-int _parseBytes(String raw) {
-  final match = RegExp(
-    r'^\s*([0-9]+(?:\.[0-9]+)?)\s*(b|kb|mb|gb)?\s*$',
-    caseSensitive: false,
-  ).firstMatch(raw);
-  if (match == null) {
-    throw UsageException('Use a size such as 500KB, 5MB, or 1GB.', '');
-  }
-
-  final value = double.parse(match.group(1)!);
-  final unit = (match.group(2) ?? 'b').toLowerCase();
-  final multiplier = switch (unit) {
-    'kb' => 1024,
-    'mb' => 1024 * 1024,
-    'gb' => 1024 * 1024 * 1024,
-    _ => 1,
-  };
-  return (value * multiplier).round();
 }
 
 Future<String?> _readSecret(String label) async {

@@ -35,6 +35,7 @@ class ScannedPdfService {
       await for (final raster in PdfEngine.rasterizePages(
         sourceFile: pdf,
         dpi: options.dpi,
+        checkpoint: checkpoint,
       )) {
         await checkpoint?.call();
         final decoded = img.decodePng(raster.png);

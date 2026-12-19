@@ -11,17 +11,14 @@ class SlashPrompt {
 
   /// Reads a single line interactively with real-time popup dropdown when '/' is pressed
   static Future<String?> readLine({String promptLabel = 'converto › '}) async {
-    if (!stdin.hasTerminal ||
-        !stdout.hasTerminal ||
-        !stdout.supportsAnsiEscapes) {
-      // Non-interactive fallback (e.g. pipes, scripts, CI)
+    final raw =
+        stdin.hasTerminal && stdout.hasTerminal && stdout.supportsAnsiEscapes
+        ? TerminalMode.tryRaw()
+        : null;
+    if (raw == null) {
       stdout.write(promptLabel);
       return TerminalInput.readLine();
     }
-
-    // Enter raw mode for immediate keystroke capture
-    final previousLineMode = stdin.lineMode;
-    final previousEchoMode = stdin.echoMode;
 
     String buffer = '';
     int selectedIndex = 0;
@@ -204,8 +201,6 @@ class SlashPrompt {
     }
 
     try {
-      stdin.lineMode = false;
-      stdin.echoMode = false;
       stdout.write('\x1b[?2004h');
       render();
 
@@ -455,8 +450,7 @@ class SlashPrompt {
       clearDropdown();
       // Restore normal terminal modes
       stdout.write('\x1b[?2004l');
-      stdin.lineMode = previousLineMode;
-      stdin.echoMode = previousEchoMode;
+      raw.restore();
     }
 
     return buffer.isEmpty ? null : buffer;

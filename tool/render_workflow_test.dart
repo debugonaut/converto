@@ -50,12 +50,13 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final root = Directory('build/audit/workflow-fixtures')
-      ..createSync(recursive: true);
-    final pdfPath = p.absolute('${root.path}/Project notes.pdf');
-    final imagePath = p.absolute('${root.path}/Colour sample.png');
-    final jpegPath = p.absolute('${root.path}/First photo.jpg');
-    final secondJpegPath = p.absolute('${root.path}/Second photo.jpeg');
+    final root = Directory(
+      p.absolute(p.join('build', 'audit', 'workflow-fixtures')),
+    )..createSync(recursive: true);
+    final pdfPath = p.join(root.path, 'Project notes.pdf');
+    final imagePath = p.join(root.path, 'Colour sample.png');
+    final jpegPath = p.join(root.path, 'First photo.jpg');
+    final secondJpegPath = p.join(root.path, 'Second photo.jpeg');
     await tester.runAsync(() async {
       final document = pw.Document();
       for (var i = 1; i <= 3; i++) {

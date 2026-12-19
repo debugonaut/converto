@@ -21,8 +21,11 @@ def bundle_bytes(app):
 
 def package(app, output, architecture):
     archive = output / f'Converto-macOS-{architecture}.zip'
+    disk_image = archive.with_suffix('.dmg')
     with tempfile.TemporaryDirectory(prefix='.converto-package-', dir=output) as temporary:
-        candidate = Path(temporary) / 'Converto.app'
+        staging = Path(temporary) / 'disk-image'
+        staging.mkdir()
+        candidate = staging / 'Converto.app'
         subprocess.run(['ditto', str(app), str(candidate)], check=True)
         for file in macho_files(candidate):
             present = architectures(file)
@@ -53,14 +56,37 @@ def package(app, output, architecture):
         extracted = unpacked / 'Converto.app'
         subprocess.run(['codesign', '--verify', '--deep', '--strict', str(extracted)], check=True)
         verify_variant(app, extracted, architecture)
+
+        (staging / 'Applications').symlink_to('/Applications', target_is_directory=True)
+        subprocess.run(['hdiutil', 'create', '-quiet', '-ov', '-format', 'UDZO',
+                        '-fs', 'HFS+', '-volname', 'Converto', '-srcfolder',
+                        str(staging), str(disk_image)], check=True)
+        mount = Path(temporary) / 'mounted'
+        mount.mkdir()
+        subprocess.run(['hdiutil', 'attach', '-quiet', '-readonly', '-nobrowse',
+                        '-mountpoint', str(mount), str(disk_image)], check=True)
+        try:
+            mounted_app = mount / 'Converto.app'
+            subprocess.run(['codesign', '--verify', '--deep', '--strict',
+                            str(mounted_app)], check=True)
+            verify_variant(app, mounted_app, architecture)
+            if (mount / 'Applications').readlink() != Path('/Applications'):
+                raise ValueError('The disk image Applications shortcut is invalid.')
+        finally:
+            subprocess.run(['hdiutil', 'detach', '-quiet', str(mount)], check=True)
     with archive.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    with disk_image.open('rb') as stream:
+        disk_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     return {
         'architecture': architecture,
         'archive': archive.name,
         'bundleBytes': size,
         'archiveBytes': archive.stat().st_size,
         'sha256': digest,
+        'diskImage': disk_image.name,
+        'diskImageBytes': disk_image.stat().st_size,
+        'diskImageSha256': disk_digest,
         'verifiedExecutableFiles': executables,
         'executableSectionsUnchanged': True,
         'signing': 'ad-hoc developer preview; not notarized',

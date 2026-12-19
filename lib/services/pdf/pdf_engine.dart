@@ -4,12 +4,17 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as p;
 import 'package:pdf_manipulator/io.dart';
 import 'package:pdf_manipulator/pdf_manipulator.dart';
 
 import '../../core/utils/file_utils.dart';
+import '../../models/pdf_layout_options.dart';
+import '../converters/raster_encoding.dart';
 import '../storage_service.dart';
 import 'page_number_bridge.dart';
+import 'pdf_extended_tools.dart';
+import 'pdf_rewrite_inspection.dart';
 
 /// One bundled, entirely local PDF engine for the operations the old
 /// converter could not do on its own.
@@ -530,6 +535,8 @@ class PdfEngine {
     String? outputPath,
     String? outputName,
     void Function(double progress)? onProgress,
+    Future<void> Function()? checkpoint,
+    bool preservePageFeatures = false,
   }) async {
     if (files.isEmpty) {
       throw ArgumentError('Merge requires at least one PDF.');
@@ -541,12 +548,129 @@ class PdfEngine {
       explicitDestinationPath: outputPath,
     );
 
-    onProgress?.call(0.1);
-    await _writeAtomically(output, (sink) async {
-      await _instance.merge(files.map(FileSource.new).toList(), sink);
+    await StorageService.writeAtomically(output, (candidate) async {
+      final layouts = <PdfMergeLayout>[];
+      Future<File> prepare(int index) async {
+        await checkpoint?.call();
+        final file = files[index];
+        if (!preservePageFeatures) return file;
+        final prepared = await _withMergeSource(
+          file,
+          () => _preparePageLayout(
+            file,
+            candidate.parent,
+            index,
+            defaultsToOverride: layouts.firstOrNull?.rootDefaults ?? const {},
+          ),
+        );
+        layouts.add(prepared.layout);
+        return prepared.input;
+      }
+
+      onProgress?.call(.05);
+      final first = await prepare(0);
+      final editor = await _withMergeSource(
+        files.first,
+        () => _instance.edit(FileSource(first)),
+      );
+      try {
+        for (var i = 1; i < files.length; i++) {
+          final next = await prepare(i);
+          await _withMergeSource(
+            files[i],
+            () => editor.mergeFrom(FileSource(next)),
+          );
+          onProgress?.call(.05 + i / files.length * .8);
+        }
+        await checkpoint?.call();
+        final sink = await FileSink.create(candidate);
+        try {
+          await editor.save(sink);
+        } finally {
+          await sink.close();
+        }
+      } finally {
+        await editor.dispose();
+      }
+      if (preservePageFeatures)
+        await PdfMergeLayout.restoreLinks(candidate, layouts);
+      await checkpoint?.call();
     });
     onProgress?.call(1.0);
     return output;
+  }
+
+  static Future<({PdfMergeLayout layout, File input})> _preparePageLayout(
+    File file,
+    Directory stage,
+    int index, {
+    Set<String> defaultsToOverride = const {},
+  }) async {
+    final patched = File(p.join(stage.path, 'page-keys-$index.pdf'));
+    try {
+      return await PdfMergeLayout.prepare(
+        file,
+        patched,
+        defaultsToOverride: defaultsToOverride,
+      );
+    } on ArgumentError {
+      final normalized = File(p.join(stage.path, 'source-$index.pdf'));
+      final editor = await _instance.edit(FileSource(file));
+      try {
+        await _writeAtomically(normalized, (sink) => editor.save(sink));
+      } finally {
+        await editor.dispose();
+      }
+      return PdfMergeLayout.prepare(
+        normalized,
+        patched,
+        defaultsToOverride: defaultsToOverride,
+      );
+    }
+  }
+
+  static Future<void> _writePageSelection(
+    ({PdfMergeLayout layout, File input}) prepared,
+    File output,
+    List<int> pages, {
+    List<int> rotations = const [],
+    Future<void> Function()? checkpoint,
+  }) async {
+    await checkpoint?.call();
+    await _writeAtomically(
+      output,
+      (sink) => _instance.extractPages(
+        FileSource(prepared.input),
+        sink,
+        pages: pages,
+      ),
+    );
+    final repaired = await prepared.layout.restoreSelectionLinks(output, pages);
+    if (!repaired && rotations.every((angle) => angle == 0)) return;
+
+    final rewritten = File(p.join(output.parent.path, 'rewritten.pdf'));
+    final editor = await _instance.edit(FileSource(output));
+    try {
+      for (final (index, angle) in rotations.indexed) {
+        await checkpoint?.call();
+        if (angle != 0) await editor.rotatePage(index, degrees: angle);
+      }
+      await _writeAtomically(rewritten, (sink) => editor.save(sink));
+    } finally {
+      await editor.dispose();
+    }
+    await rewritten.rename(output.path);
+  }
+
+  static Future<T> _withMergeSource<T>(
+    File source,
+    Future<T> Function() action,
+  ) async {
+    try {
+      return await action();
+    } catch (error) {
+      throw MergeInputFailure(source.path, errorMessage(error));
+    }
   }
 
   static Future<File> watermark({
@@ -555,6 +679,7 @@ class PdfEngine {
     double opacity = 0.25,
     double angle = 45,
     double fontSize = 54,
+    PdfLayoutOptions? layout,
     String? outputPath,
     void Function(double progress)? onProgress,
   }) async {
@@ -575,6 +700,18 @@ class PdfEngine {
       targetExtension: 'pdf',
       explicitDestinationPath: outputPath,
     );
+
+    if (layout != null)
+      return PdfExtendedTools.textWatermark(
+        sourceFile: sourceFile,
+        outputPath: output.path,
+        text: text,
+        opacity: opacity,
+        angle: angle,
+        fontSize: fontSize,
+        layout: layout,
+        onProgress: onProgress,
+      );
 
     onProgress?.call(0.2);
     await _writeAtomically(output, (sink) async {
@@ -597,35 +734,73 @@ class PdfEngine {
   static Stream<PdfRasterPage> rasterizePages({
     required File sourceFile,
     int dpi = 150,
+    Future<void> Function()? checkpoint,
   }) async* {
     if (dpi < 1) throw ArgumentError('DPI must be positive.');
     final doc = await _instance.open(FileSource(sourceFile));
     try {
+      final sizes = await _scanPageSizes(sourceFile);
+      if (sizes.length != doc.pageCount) {
+        throw StateError('Could not verify all scan page sizes.');
+      }
       for (var index = 0; index < doc.pageCount; index++) {
+        await checkpoint?.call();
+        final size = sizes[index];
         final info = doc.pages[index];
-        Uint8List? bytes;
-        await for (final page in doc.render(
-          pages: PdfPages.single(index),
-          size: PdfRenderSize(
-            maxWidth: math.max(1, (info.effectiveWidth * dpi / 72).round()),
-            maxHeight: math.max(1, (info.effectiveHeight * dpi / 72).round()),
-          ),
-        )) {
-          bytes = page.data;
-          break;
+        final rotated = info.rotation % 180 == 90;
+        final width = rotated ? size.height : size.width;
+        final height = rotated ? size.width : size.height;
+        final pixelWidth = math.max(1, (width * dpi / 72).ceil());
+        final pixelHeight = math.max(1, (height * dpi / 72).ceil());
+        // Fit computes its scale on the media box before rendering the crop.
+        final scale = size.unit * dpi / 72;
+        final mediaWidth = (math.max(1, info.effectiveWidth) * scale).ceil();
+        final mediaHeight = (math.max(1, info.effectiveHeight) * scale).ceil();
+        // The native renderer silently reduces resolution past this limit.
+        if (pixelWidth > 16000000 ~/ pixelHeight ||
+            mediaWidth > 0xffffffff ||
+            mediaHeight > 0xffffffff) {
+          throw ArgumentError(
+            'Page ${index + 1} cannot render at $dpi DPI. Choose a lower DPI.',
+          );
         }
-        if (bytes == null || bytes.isEmpty) {
+        final page = await doc
+            .render(
+              pages: PdfPages.single(index),
+              size: PdfRenderSize(
+                maxWidth: math.max(1, mediaWidth),
+                maxHeight: math.max(1, mediaHeight),
+              ),
+            )
+            .first;
+        if (page.data.isEmpty) {
           throw StateError('Page ${index + 1} did not render.');
         }
-        yield PdfRasterPage(
-          bytes,
-          info.effectiveWidth,
-          info.effectiveHeight,
-          doc.pageCount,
-        );
+        yield PdfRasterPage(page.data, width, height, doc.pageCount);
       }
     } finally {
       await doc.dispose();
+    }
+  }
+
+  static Future<List<ScanPageSize>> _scanPageSizes(File source) async {
+    try {
+      return (await PdfRewriteInspection.read(source)).scanPageSizes();
+    } on ArgumentError {
+      // A full rewrite resolves compressed object streams and revisions.
+      final staging = await Directory.systemTemp.createTemp('converto-scan-');
+      try {
+        final copy = File(p.join(staging.path, 'layout.pdf'));
+        final editor = await _instance.edit(FileSource(source));
+        try {
+          await _writeAtomically(copy, (sink) => editor.save(sink));
+        } finally {
+          await editor.dispose();
+        }
+        return (await PdfRewriteInspection.read(copy)).scanPageSizes();
+      } finally {
+        await staging.delete(recursive: true);
+      }
     }
   }
 
@@ -644,248 +819,519 @@ class PdfEngine {
     String? outputDirectory,
     String? firstPageOutputPath,
     void Function(double progress)? onProgress,
+    Future<void> Function()? checkpoint,
   }) async {
     final format = targetFormat.replaceAll('.', '').toLowerCase();
-    if (dpi < 1) throw ArgumentError('DPI must be positive.');
-    if (maxPages != null && maxPages < 1)
+    if (dpi < 1 || dpi > 65535) {
+      throw ArgumentError('DPI must be between 1 and 65535.');
+    }
+    if (maxPages != null && maxPages < 1) {
       throw ArgumentError('Page limit must be positive.');
+    }
     final ext = format == 'jpeg' ? 'jpg' : format;
-    if (ext != 'png' && ext != 'jpg' && ext != 'webp') {
-      throw ArgumentError(
-        'PDF page export supports PNG, JPG, or WebP, not .$targetFormat.',
-      );
+    if (!['png', 'jpg', 'webp'].contains(ext)) {
+      throw ArgumentError('Choose PNG, JPG, or WebP for PDF page export.');
     }
     if (ext == 'webp' && !await _hasWebpEncoder()) {
       throw PdfToolUnavailable(
         'PDF to WebP needs a working local encoder. Install cwebp (Google '
-        'WebP tools) or ImageMagick with WebP support. Converto never writes '
-        'PNG bytes under a .webp name and never downloads an encoder.',
+        'WebP tools) or ImageMagick with WebP support.',
       );
     }
 
     final outputDir = outputDirectory != null
         ? Directory(outputDirectory)
         : await StorageService().getOutputDirectory();
-    if (!outputDir.existsSync()) {
-      outputDir.createSync(recursive: true);
+    final base = FileUtils.sanitizeFileName(
+      FileUtils.getBaseNameWithoutExtension(sourceFile.path),
+    );
+    final explicit = firstPageOutputPath == null
+        ? null
+        : await StorageService().resolveOutputFile(
+            originalName: '${base}_page_1',
+            targetExtension: ext,
+            explicitDestinationPath: firstPageOutputPath,
+          );
+    if (explicit != null &&
+        await explicit.exists() &&
+        await FileSystemEntity.identical(explicit.path, sourceFile.path)) {
+      throw ArgumentError('Choose an output path separate from the input PDF.');
     }
 
-    final doc = await _instance.open(
-      FileSource(sourceFile),
-      password: password,
-    );
-    final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
-    final results = <File>[];
-    final newlyCreated = <File>[];
-
-    final limit = maxPages == null
-        ? doc.pageCount
-        : (maxPages < doc.pageCount ? maxPages : doc.pageCount);
-
+    await outputDir.create(recursive: true);
+    final stage = await outputDir.createTemp('.converto-pages-');
+    final outputs = <File>[];
     try {
-      for (var index = 0; index < limit; index++) {
-        final info = doc.pages[index];
-        final width = (info.effectiveWidth * dpi / 72).round();
-        final height = (info.effectiveHeight * dpi / 72).round();
+      final doc = await _instance.open(
+        FileSource(sourceFile),
+        password: password,
+      );
+      try {
+        final count = math.min(maxPages ?? doc.pageCount, doc.pageCount);
+        if (count == 0) throw ArgumentError('The PDF has no pages.');
+        for (var index = 0; index < count; index++) {
+          await checkpoint?.call();
+          final info = doc.pages[index];
+          final width = math.max(1, (info.effectiveWidth * dpi / 72).ceil());
+          final height = math.max(1, (info.effectiveHeight * dpi / 72).ceil());
+          // The bundled renderer otherwise silently reduces the scale.
+          const maxPixels = 16000000;
+          final pageNumber = index + 1;
+          final resolutionError =
+              'Page $pageNumber cannot render at $dpi DPI. Choose a lower DPI.';
+          if (width > maxPixels ~/ height) throw ArgumentError(resolutionError);
 
-        var pageBytes = Uint8List(0);
-        await for (final page in doc.render(
-          pages: PdfPages.single(index),
-          size: PdfRenderSize(maxWidth: width, maxHeight: height),
-        )) {
-          pageBytes = page.data;
-          break;
-        }
-        if (pageBytes.isEmpty)
-          throw StateError('Page ${index + 1} did not render.');
-
-        final output = index == 0 && firstPageOutputPath != null
-            ? await StorageService().resolveOutputFile(
-                originalName: '${base}_page_1',
-                targetExtension: ext,
-                explicitDestinationPath: firstPageOutputPath,
+          final page = await doc
+              .render(
+                pages: PdfPages.single(index),
+                size: PdfRenderSize(maxWidth: width, maxHeight: height),
               )
-            : File(
-                FileUtils.getUniqueFilePath(
-                  outputDir.path,
-                  '${FileUtils.sanitizeFileName(base)}_page_${index + 1}.$ext',
-                ),
-              );
-        if (!output.existsSync()) newlyCreated.add(output);
-
-        if (ext == 'jpg') {
-          final decoded = img.decodePng(pageBytes);
-          if (decoded == null) {
-            throw Exception('Could not convert page ${index + 1} to JPG.');
+              .first;
+          if (page.data.isEmpty) {
+            throw StateError('Page $pageNumber did not render.');
           }
-          await StorageService.writeAtomically(
-            output,
-            (temp) => temp.writeAsBytes(
-              img.encodeJpg(decoded, quality: 90),
-              flush: true,
-            ),
-          );
-        } else if (ext == 'webp') {
-          final tempPng = File('${output.path}.source.png');
-          final encoded = File('${output.path}.encoded.webp');
-          try {
-            await tempPng.writeAsBytes(pageBytes, flush: true);
-            if (!await _encodeWebp(tempPng.path, encoded.path)) {
+          final formatLimit = switch (ext) {
+            'jpg' => 65535,
+            'webp' => 16383,
+            _ => maxPixels,
+          };
+          if (page.width > formatLimit || page.height > formatLimit) {
+            throw ArgumentError(
+              'Page $pageNumber exceeds the $ext dimension limit of '
+              '$formatLimit pixels. Choose a lower DPI or use PNG.',
+            );
+          }
+          final staged = File(p.join(stage.path, '$pageNumber.$ext'));
+          if (ext == 'webp') {
+            final png = File(p.join(stage.path, 'source.png'));
+            await png.writeAsBytes(page.data);
+            if (!await _encodeWebp(png.path, staged.path)) {
               throw PdfToolUnavailable(
-                'Could not encode page ${index + 1} as WebP. Check that cwebp '
-                'or ImageMagick with WebP support is available.',
+                'Could not encode page $pageNumber as WebP.',
               );
             }
-            // Only replace an existing destination after a valid WebP exists.
-            await StorageService.writeAtomically(
-              output,
-              (temp) => encoded.copy(temp.path),
+          } else if (ext == 'jpg') {
+            final decoded = img.decodePng(page.data);
+            if (decoded == null) {
+              throw StateError('Could not convert page $pageNumber to JPG.');
+            }
+            await staged.writeAsBytes(
+              encodeJpeg(
+                decoded,
+                quality: 90,
+                density: (unit: 1, x: dpi, y: dpi),
+              ),
             );
-          } finally {
-            if (tempPng.existsSync()) tempPng.deleteSync();
-            if (encoded.existsSync()) encoded.deleteSync();
+          } else {
+            await staged.writeAsBytes(setPngDpi(page.data, dpi));
           }
-        } else {
-          await StorageService.writeAtomically(
-            output,
-            (temp) => temp.writeAsBytes(pageBytes, flush: true),
-          );
+          onProgress?.call(pageNumber / count);
         }
+        await checkpoint?.call();
 
-        results.add(output);
-        onProgress?.call((index + 1) / limit);
+        // Publish the caller's named file last, after all pages have rendered.
+        for (var page = explicit == null ? 1 : 2; page <= count; page++) {
+          final stem = '${base}_page_$page';
+          var path = FileUtils.getUniqueFilePath(outputDir.path, '$stem.$ext');
+          if (explicit != null &&
+              p.normalize(p.absolute(path)).toLowerCase() ==
+                  p.normalize(explicit.absolute.path).toLowerCase()) {
+            path = FileUtils.getUniqueFilePath(
+              outputDir.path,
+              '${p.basenameWithoutExtension(path)}_1.$ext',
+            );
+          }
+          outputs.add(File(p.join(stage.path, '$page.$ext')).renameSync(path));
+        }
+      } finally {
+        await doc.dispose();
       }
+      if (explicit != null) {
+        final first = File(p.join(stage.path, '1.$ext'));
+        await StorageService.writeAtomically(
+          explicit,
+          (temp) => first.copy(temp.path),
+        );
+        outputs.insert(0, explicit);
+      }
+      return outputs;
     } catch (_) {
-      _deleteFiles(newlyCreated);
+      _deleteFiles(outputs);
       rethrow;
     } finally {
-      await doc.dispose();
+      await stage.delete(recursive: true);
     }
-
-    return results;
   }
 
-  /// Splits a PDF into chunks of [every] pages.
-  static Future<List<File>> splitEvery({
+  /// Publishes the entire split only after every part is complete.
+  static Future<List<File>> split({
     required File sourceFile,
-    int every = 1,
+    int? every,
+    String? expression,
+    int? maxBytes,
+    bool combineRanges = false,
+    bool allowOversizedPages = false,
     String? outputDirectory,
     void Function(double progress)? onProgress,
+    Future<void> Function()? checkpoint,
   }) async {
-    if (every < 1) {
-      throw ArgumentError('Pages per part must be at least 1.');
+    if ([every, expression, maxBytes].whereType<Object>().length > 1) {
+      throw ArgumentError(
+        'Choose one split mode: page count, ranges, or size.',
+      );
     }
-
+    if (combineRanges && expression == null) {
+      throw ArgumentError('Select page ranges to combine into one PDF.');
+    }
+    if (allowOversizedPages && maxBytes == null) {
+      throw ArgumentError(
+        'Keeping oversized pages applies only to size splits.',
+      );
+    }
+    final count = every ?? 1;
+    if (count < 1) throw ArgumentError('Pages per part must be at least 1.');
+    if (maxBytes != null && maxBytes < 1) {
+      throw ArgumentError('Size limit must be at least 1 byte.');
+    }
     final total = await pageCount(sourceFile);
-    final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
+    if (total == 0) throw ArgumentError('The PDF has no pages to split.');
+    final groups = expression == null
+        ? null
+        : parsePageGroups(expression, total);
     final directory = await _resolveDirectory(outputDirectory);
+    final stage = await directory.createTemp('.converto-split-');
     final parts = <File>[];
-
+    final published = <File>[];
     try {
-      for (var start = 0; start < total; start += every) {
-        final end = (start + every).clamp(0, total);
-        final output = File(
-          FileUtils.getUniqueFilePath(
-            directory.path,
-            '${base}_part${parts.length + 1}.pdf',
-          ),
-        );
-        await _writeAtomically(output, (sink) async {
-          await _instance.extractPages(
-            FileSource(sourceFile),
-            sink,
-            pages: List.generate(end - start, (i) => start + i),
-          );
-        });
-        parts.add(output);
-        onProgress?.call(end / total);
-      }
-    } catch (_) {
-      _deleteFiles(parts);
-      rethrow;
-    }
+      await checkpoint?.call();
+      final prepared = await _preparePageLayout(sourceFile, stage, 0);
 
-    return parts;
+      Future<void> writePart(File file, List<int> pages) =>
+          _writePageSelection(prepared, file, pages, checkpoint: checkpoint);
+
+      File nextPart() =>
+          File(p.join(stage.path, 'part-${parts.length + 1}.pdf'));
+      Future<void> savePart(List<int> pages) async {
+        final part = nextPart();
+        await writePart(part, pages);
+        parts.add(part);
+      }
+
+      if (groups != null) {
+        if (combineRanges) {
+          await savePart(groups.expand((group) => group).toList());
+        } else {
+          for (final pages in groups) {
+            await savePart(pages);
+            onProgress?.call(parts.length / groups.length * .95);
+          }
+        }
+      } else if (maxBytes != null) {
+        final probe = File(p.join(stage.path, 'probe.pdf'));
+        final average = math.max((await sourceFile.length()) / total, 1);
+        var start = 0;
+        while (start < total) {
+          final part = nextPart();
+          List<int> pages(int n) => List.generate(n, (i) => start + i);
+          Future<bool> fits(int n) async {
+            await writePart(probe, pages(n));
+            if (await probe.length() > maxBytes) return false;
+            await probe.rename(part.path);
+            return true;
+          }
+
+          var low = 1, high = total - start, best = 0;
+          final estimate = (maxBytes / average).floor().clamp(low, high);
+          if (await fits(estimate)) {
+            best = estimate;
+            low = estimate + 1;
+          } else {
+            high = estimate - 1;
+          }
+          while (low <= high) {
+            final middle = (low + high) ~/ 2;
+            if (await fits(middle)) {
+              best = middle;
+              low = middle + 1;
+            } else {
+              high = middle - 1;
+            }
+          }
+          if (best == 0) {
+            if (!allowOversizedPages) {
+              throw ArgumentError(
+                'Page ${start + 1} cannot fit in $maxBytes bytes. Increase the size limit.',
+              );
+            }
+            best = 1;
+            await writePart(part, pages(best));
+          }
+          parts.add(part);
+          start += best;
+          onProgress?.call(start / total * .95);
+        }
+      } else {
+        for (var start = 0; start < total;) {
+          final length = math.min(count, total - start);
+          await savePart(List.generate(length, (i) => start + i));
+          start += length;
+          onProgress?.call(start / total * .95);
+        }
+      }
+
+      await checkpoint?.call();
+      final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
+      for (final (index, part) in parts.indexed) {
+        final path = FileUtils.getUniqueFilePath(
+          directory.path,
+          '${base}_part${index + 1}.pdf',
+        );
+        published.add(part.renameSync(path));
+      }
+      onProgress?.call(1);
+      return published;
+    } catch (_) {
+      _deleteFiles(published);
+      rethrow;
+    } finally {
+      await stage.delete(recursive: true);
+    }
   }
 
-  /// Splits by a one-based expression such as `1-3, 5, 8-10`.
-  /// Each comma-separated group becomes its own PDF.
-  static Future<List<File>> splitExpression({
-    required File sourceFile,
-    required String expression,
-    String? outputDirectory,
-    void Function(double progress)? onProgress,
-  }) async {
-    final total = await pageCount(sourceFile);
-    final groups = parsePageGroups(expression, total);
-    final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
-    final directory = await _resolveDirectory(outputDirectory);
-    final parts = <File>[];
-
-    try {
-      for (final pages in groups) {
-        final output = File(
-          FileUtils.getUniqueFilePath(
-            directory.path,
-            '${base}_part${parts.length + 1}.pdf',
-          ),
-        );
-        await _writeAtomically(output, (sink) async {
-          await _instance.extractPages(
-            FileSource(sourceFile),
-            sink,
-            pages: pages,
-          );
-        });
-        parts.add(output);
-        onProgress?.call(parts.length / groups.length);
-      }
-    } catch (_) {
-      _deleteFiles(parts);
-      rethrow;
-    }
-
-    return parts;
-  }
-
+  /// The file-only API remains available to existing engine callers.
   static Future<File> compress({
     required File sourceFile,
     String level = 'ebook',
     String? outputPath,
     void Function(double progress)? onProgress,
+  }) async => (await compressWithReport(
+    sourceFile: sourceFile,
+    level: level,
+    outputPath: outputPath,
+    onProgress: onProgress,
+  )).file;
+
+  static Future<PdfCompressionResult> compressWithReport({
+    required File sourceFile,
+    String level = 'ebook',
+    String? outputPath,
+    void Function(double progress)? onProgress,
+    Future<void> Function()? checkpoint,
   }) async {
-    final policy = switch (level.toLowerCase()) {
-      'screen' => PdfImagePolicy.screen,
-      'ebook' => PdfImagePolicy.ebook,
+    final policy = switch (level.trim().toLowerCase()) {
+      'screen' => const PdfImagePolicy(
+        colorPpi: 100,
+        grayPpi: 120,
+        monoPpi: 300,
+        jpegQuality: 72,
+      ),
+      'ebook' => const PdfImagePolicy(
+        colorPpi: 170,
+        grayPpi: 180,
+        monoPpi: 300,
+        jpegQuality: 84,
+        chromaSubsampling: PdfChromaSubsampling.full,
+      ),
       'print' => PdfImagePolicy.print,
       'lossless' => PdfImagePolicy.lossless,
       _ => throw ArgumentError(
         'Compression level must be screen, ebook, print, or lossless.',
       ),
     };
-
-    final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
+    final originalSize = await sourceFile.length();
     final output = await StorageService().resolveOutputFile(
-      originalName: '${base}_compressed',
+      originalName:
+          '${FileUtils.getBaseNameWithoutExtension(sourceFile.path)}_compressed',
       targetExtension: 'pdf',
       explicitDestinationPath: outputPath,
     );
+    if (await output.exists() &&
+        await FileSystemEntity.identical(sourceFile.path, output.path)) {
+      throw ArgumentError(
+        'Choose a different output path to protect the input PDF.',
+      );
+    }
 
-    onProgress?.call(0.2);
-    await StorageService.writeAtomically(output, (temp) async {
-      final sink = await FileSink.create(temp);
-      try {
-        await _instance.compress(FileSource(sourceFile), sink, images: policy);
-      } finally {
-        await sink.close();
+    onProgress?.call(0.1);
+    await checkpoint?.call();
+    final pdf = _instance;
+    final source = FileSource(sourceFile);
+    final PdfDoc input;
+    try {
+      input = await pdf.open(source);
+    } on PdfPasswordRequired {
+      throw ArgumentError(
+        'This PDF is locked. Open an unlocked copy before compressing.',
+      );
+    }
+    String? reason;
+    try {
+      if (input.pageCount < 1) {
+        throw const FormatException('This PDF has no readable pages.');
       }
-      // Optimizing must never make a file larger, including tiny vector PDFs.
-      if (await temp.length() >= await sourceFile.length()) {
-        await sourceFile.copy(temp.path);
+      if (input.isEncrypted || input.requiresPassword) {
+        reason =
+            'Saved the original to preserve its encryption and access permissions.';
+      } else if (input.isTagged) {
+        reason = 'Saved the original to preserve its accessibility tags.';
+      } else if ((await input.signatures).isNotEmpty ||
+          (await input.formFields).any(
+            (field) => field.type == PdfFormFieldType.signature,
+          )) {
+        reason =
+            'Saved the original to preserve its digital signatures or signature fields.';
+      } else if (await input.xfa != null) {
+        reason = 'Saved the original to preserve its dynamic form.';
       }
-    });
-    onProgress?.call(1.0);
-    return output;
+
+      await StorageService.writeAtomically(output, (temp) async {
+        if (reason == null) {
+          Future<bool> writeCandidate({required bool reduceImages}) async {
+            final editor = await pdf.edit(source);
+            try {
+              if (reduceImages) {
+                final report = await editor.reduceImages(policy);
+                // The pinned image reducer can change CMYK appearance even
+                // with RGB conversion disabled. Keep those streams intact.
+                if (report.images.any(
+                  (image) =>
+                      image.color == PdfImageColor.cmyk &&
+                      image.action != PdfImageAction.kept,
+                ))
+                  return false;
+              }
+              onProgress?.call(0.55);
+              await checkpoint?.call();
+              final sink = await FileSink.create(temp);
+              try {
+                await editor.save(
+                  sink,
+                  options: const PdfSaveOptions.fullRewrite(),
+                );
+              } finally {
+                await sink.close();
+              }
+              return true;
+            } finally {
+              await editor.dispose();
+            }
+          }
+
+          if (!await writeCandidate(reduceImages: true)) {
+            await checkpoint?.call();
+            await writeCandidate(reduceImages: false);
+          }
+          onProgress?.call(0.75);
+          await checkpoint?.call();
+          if (await temp.length() < originalSize) {
+            try {
+              if (await PdfRewriteInspection.preserveCompressionMetadata(
+                sourceFile,
+                temp,
+              )) {
+                reason =
+                    'Saved the original to preserve its PDF output intents.';
+              } else {
+                final checked = await pdf.open(FileSource(temp));
+                try {
+                  if (!await _preservesCompressionContent(input, checked)) {
+                    reason =
+                        'Saved the original because the smaller copy changed document content.';
+                  }
+                } finally {
+                  await checked.dispose();
+                }
+              }
+            } catch (_) {
+              reason =
+                  'Saved the original because the smaller copy could not be verified.';
+            }
+          }
+          if (await temp.length() >= originalSize) {
+            reason ??=
+                'Saved the original because compression did not reduce its size.';
+          }
+        }
+        if (reason != null) await sourceFile.copy(temp.path);
+        await checkpoint?.call();
+      });
+    } finally {
+      await input.dispose();
+    }
+    final result = PdfCompressionResult(
+      file: output,
+      inputBytes: originalSize,
+      outputBytes: await output.length(),
+      originalReason: reason,
+    );
+    onProgress?.call(1);
+    return result;
+  }
+
+  static Future<bool> _preservesCompressionContent(
+    PdfDoc source,
+    PdfDoc output,
+  ) async {
+    if (source.pageCount != output.pageCount ||
+        source.title != output.title ||
+        source.author != output.author ||
+        source.subject != output.subject ||
+        source.keywords != output.keywords ||
+        source.isTagged != output.isTagged ||
+        source.isEncrypted != output.isEncrypted) {
+      return false;
+    }
+    for (final (index, page) in source.pages.indexed) {
+      final actual = output.pages[index];
+      if (page.width != actual.width ||
+          page.height != actual.height ||
+          page.rotation != actual.rotation ||
+          page.label != actual.label) {
+        return false;
+      }
+    }
+    if (await source.extract(
+          pages: const PdfPages.all(),
+          format: PdfExtractionFormat.plainText,
+        ) !=
+        await output.extract(
+          pages: const PdfPages.all(),
+          format: PdfExtractionFormat.plainText,
+        )) {
+      return false;
+    }
+    final sourceFields = await source.formFields;
+    final outputFields = {
+      for (final field in await output.formFields) field.name: field,
+    };
+    Object? fieldValue(PdfFormFieldValue value) => switch (value) {
+      PdfTextValue(:final text) => text,
+      PdfCheckedValue(:final checked) => checked,
+      PdfChoiceValue(:final choice) => choice,
+      PdfMultiChoiceValue(:final choices) => jsonEncode(choices),
+      PdfNoValue() => null,
+    };
+    if (sourceFields.length != outputFields.length ||
+        sourceFields.any((field) {
+          final actual = outputFields[field.name];
+          return actual == null ||
+              field.type != actual.type ||
+              fieldValue(field.value) != fieldValue(actual.value) ||
+              field.readOnly != actual.readOnly ||
+              field.required != actual.required;
+        })) {
+      return false;
+    }
+    final attachments = {
+      for (final item in await output.attachments) item.name: item.size,
+    };
+    final originalAttachments = await source.attachments;
+    return originalAttachments.length == attachments.length &&
+        originalAttachments.every(
+          (item) =>
+              attachments.containsKey(item.name) &&
+              attachments[item.name] == item.size,
+        );
   }
 
   /// Crops every page by the given margins, in points.
@@ -1077,22 +1523,78 @@ class PdfEngine {
     );
   }
 
-  /// Reorders pages into [order] (one-based), e.g. `3,1,2`.
+  /// Selects pages by one-based [order] or [delete]. [rotations] are clockwise
+  /// offsets in the output order, with one angle per retained occurrence.
   static Future<File> organize({
     required File sourceFile,
-    required String order,
+    String? order,
+    String? delete,
+    List<int> rotations = const [],
     String? outputPath,
     void Function(double progress)? onProgress,
+    Future<void> Function()? checkpoint,
   }) async {
+    if (order != null && delete != null) {
+      throw ArgumentError('Choose either --order or --delete, not both.');
+    }
+    if (order == null && delete == null && rotations.isEmpty) {
+      throw ArgumentError('Provide --order, --delete or --rotate.');
+    }
+    await checkpoint?.call();
     final total = await pageCount(sourceFile);
-    final pages = parsePageList(order, total);
-    return _extractToFile(
-      sourceFile: sourceFile,
-      pages: pages,
-      outputPath: outputPath,
-      suffix: 'organized',
-      onProgress: onProgress,
+    final removed = delete == null
+        ? const <int>{}
+        : parsePageList(delete, total).toSet();
+    final pages = order == null
+        ? [
+            for (var i = 0; i < total; i++)
+              if (!removed.contains(i)) i,
+          ]
+        : parsePageList(order, total);
+    if (pages.isEmpty) {
+      throw ArgumentError('The output must contain at least one page.');
+    }
+    if (rotations.isNotEmpty && rotations.length != pages.length) {
+      throw ArgumentError('Page rotations do not match the selected pages.');
+    }
+    if (rotations.any((angle) => !const [0, 90, 180, 270].contains(angle))) {
+      throw ArgumentError('Page rotation must be 0, 90, 180 or 270 degrees.');
+    }
+    final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
+    final suffix = delete == null ? 'organized' : 'pages-removed';
+    final output = await StorageService().resolveOutputFile(
+      originalName: '${base}_$suffix',
+      targetExtension: 'pdf',
+      explicitDestinationPath: outputPath,
     );
+    if (await output.exists() &&
+        await FileSystemEntity.identical(
+          await sourceFile.resolveSymbolicLinks(),
+          await output.resolveSymbolicLinks(),
+        )) {
+      throw ArgumentError('The output aliases the input PDF.');
+    }
+    onProgress?.call(.15);
+    await StorageService.writeAtomically(output, (candidate) async {
+      await checkpoint?.call();
+      final prepared = await _preparePageLayout(
+        sourceFile,
+        candidate.parent,
+        0,
+      );
+      onProgress?.call(.35);
+      await _writePageSelection(
+        prepared,
+        candidate,
+        pages,
+        rotations: rotations,
+        checkpoint: checkpoint,
+      );
+      onProgress?.call(.9);
+      await checkpoint?.call();
+    });
+    onProgress?.call(1);
+    return output;
   }
 
   /// Removes pages (one-based selection) and keeps the rest in order.
@@ -1101,120 +1603,17 @@ class PdfEngine {
     required String expression,
     String? outputPath,
     void Function(double progress)? onProgress,
-  }) async {
-    final total = await pageCount(sourceFile);
-    final remove = parsePageList(expression, total).toSet();
-    final keep = [
-      for (var i = 0; i < total; i++)
-        if (!remove.contains(i)) i,
-    ];
-    if (keep.isEmpty) {
-      throw ArgumentError('That selection would delete every page.');
-    }
-    return _extractToFile(
-      sourceFile: sourceFile,
-      pages: keep,
-      outputPath: outputPath,
-      suffix: 'pages-removed',
-      onProgress: onProgress,
-    );
-  }
-
-  /// Splits so every part stays at or under [maxBytes].
-  ///
-  /// It probes candidate page counts with the engine before writing, so a
-  /// single oversized page still becomes its own part.
-  static Future<List<File>> splitBySize({
-    required File sourceFile,
-    required int maxBytes,
-    String? outputDirectory,
-    void Function(double progress)? onProgress,
-  }) async {
-    if (maxBytes < 1) {
-      throw ArgumentError('Size limit must be at least 1 byte.');
-    }
-
-    final total = await pageCount(sourceFile);
-    final base = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
-    final directory = await _resolveDirectory(outputDirectory);
-    final parts = <File>[];
-
-    try {
-      var start = 0;
-      while (start < total) {
-        final remaining = total - start;
-        // Seed the search with the average bytes per page. Most PDFs have a
-        // fairly even page size, so this lands close to the answer and cuts
-        // the number of trial extractions sharply.
-        final averageBytes = sourceFile.lengthSync() / math.max(total, 1);
-        final estimate = (maxBytes / math.max(averageBytes, 1)).floor().clamp(
-          1,
-          remaining,
-        );
-
-        Future<bool> fits(int count) async {
-          final counter = _CountingSink();
-          await _instance.extractPages(
-            FileSource(sourceFile),
-            counter,
-            pages: List.generate(count, (i) => start + i),
-          );
-          return counter.length <= maxBytes;
-        }
-
-        var low = 1;
-        var high = remaining;
-        var best = 0;
-        if (await fits(estimate)) {
-          best = estimate;
-          low = estimate + 1;
-        } else {
-          high = estimate - 1;
-        }
-        while (low <= high) {
-          final middle = (low + high) ~/ 2;
-          if (await fits(middle)) {
-            best = middle;
-            low = middle + 1;
-          } else {
-            high = middle - 1;
-          }
-        }
-
-        if (best == 0) {
-          throw ArgumentError(
-            'Page ${start + 1} cannot fit in $maxBytes bytes. Increase --size.',
-          );
-        }
-
-        final output = File(
-          FileUtils.getUniqueFilePath(
-            directory.path,
-            '${base}_part${parts.length + 1}.pdf',
-          ),
-        );
-        await _writeAtomically(output, (sink) async {
-          await _instance.extractPages(
-            FileSource(sourceFile),
-            sink,
-            pages: List.generate(best, (i) => start + i),
-          );
-        });
-        parts.add(output);
-        start += best;
-        onProgress?.call(start / total);
-      }
-    } catch (_) {
-      _deleteFiles(parts);
-      rethrow;
-    }
-
-    return parts;
-  }
+  }) => organize(
+    sourceFile: sourceFile,
+    delete: expression,
+    outputPath: outputPath,
+    onProgress: onProgress,
+  );
 
   /// Writes `Page X of N` in the bottom-right corner of every page.
   static Future<File> pageNumbers({
     required File sourceFile,
+    PdfLayoutOptions? layout,
     String? outputPath,
     void Function(double progress)? onProgress,
   }) async {
@@ -1225,6 +1624,19 @@ class PdfEngine {
       targetExtension: 'pdf',
       explicitDestinationPath: outputPath,
     );
+
+    if (layout != null)
+      return PdfExtendedTools.textWatermark(
+        sourceFile: sourceFile,
+        outputPath: output.path,
+        text: '',
+        opacity: .9,
+        angle: 0,
+        fontSize: 9,
+        layout: layout,
+        numbers: true,
+        onProgress: onProgress,
+      );
 
     await withPageNumberEditor(FileSource(sourceFile), (editor) async {
       for (var index = 0; index < total; index++) {
@@ -1925,6 +2337,16 @@ class PdfEngine {
 }
 
 /// A local helper (Tesseract or cwebp) is required but unavailable.
+class MergeInputFailure implements Exception {
+  const MergeInputFailure(this.path, this.message);
+
+  final String path;
+  final String message;
+
+  @override
+  String toString() => '${p.basename(path)}: $message';
+}
+
 class PdfToolUnavailable implements Exception {
   const PdfToolUnavailable(this.message);
 
@@ -2017,6 +2439,28 @@ class _WordDiff {
   final bool truncated;
 }
 
+class PdfCompressionResult {
+  const PdfCompressionResult({
+    required this.file,
+    required this.inputBytes,
+    required this.outputBytes,
+    this.originalReason,
+  });
+
+  final File file;
+  final int inputBytes;
+  final int outputBytes;
+  final String? originalReason;
+
+  String get summary {
+    final sizes =
+        '${FileUtils.formatBytes(inputBytes)} → ${FileUtils.formatBytes(outputBytes)}';
+    if (originalReason case final reason?) return '$reason ($sizes)';
+    final saved = (inputBytes - outputBytes) * 100 / inputBytes;
+    return 'Compressed ${saved.toStringAsFixed(1)}% ($sizes)';
+  }
+}
+
 class PdfCompareResult {
   const PdfCompareResult({
     required this.leftPages,
@@ -2055,11 +2499,4 @@ class PdfRedactResult {
 
   final File file;
   final int matches;
-}
-
-class _CountingSink implements DataSink {
-  int length = 0;
-
-  @override
-  void write(Uint8List chunk) => length += chunk.length;
 }

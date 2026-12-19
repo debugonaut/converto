@@ -1,0 +1,47 @@
+name: Create scanned PDF audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/scanned-pdf-audit]
+
+permissions:
+  contents: read
+
+jobs:
+  scanned-pdf:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: flutter pub get
+      - run: python -m pip install -r tool/audit-requirements.txt
+      - if: runner.os == 'Windows'
+        run: python -m pip install "pywinpty>=2,<4"
+      - run: flutter test --no-pub --reporter expanded test/unit/scanned_pdf_test.dart test/unit/scan_image_filter_test.dart test/widget/scanned_pdf_test.dart test/unit/gui_intake_test.dart
+      - run: dart build cli --target bin/converto.dart --output build/audit/scanned-pdf-cli --verbosity warning
+      - name: Verify native CLI and console output
+        shell: bash
+        run: |
+          cli=build/audit/scanned-pdf-cli/bundle/bin/converto
+          if [[ "$RUNNER_OS" == Windows ]]; then cli="$cli.exe"; fi
+          python tool/audit_scanned_pdf.py --cli "$cli"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scanned-pdf-results-${{ matrix.os }}
+          path: build/audit/scanned-pdf/run-*/results.json

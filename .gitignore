@@ -8,6 +8,7 @@ dist/
 node_modules/
 __pycache__/
 *.pyc
+/Converto-macOS-*.dmg
 
 # Local landing-page download bundles (verified CI artifacts)
 web_landing/downloads/*.zip
@@ -34,3 +35,6 @@ web_landing/downloads/*.tar.gz
 
 web_landing/downloads/*.deb
 web_landing/downloads/*.apk
+web_landing/downloads/release.json
+.idea/
+*.iml

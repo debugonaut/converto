@@ -35,15 +35,22 @@ const List<SlashCommandItem> convertoCommands = [
   // CONVERT
   SlashCommandItem(
     command: '/convert',
-    args: '<file> [format]',
-    desc: 'Convert any supported file',
+    args: '<files...> [format]',
+    desc: 'Convert files or create separate PDFs',
+    requiresArgs: true,
+    group: CommandGroup.convert,
+  ),
+  SlashCommandItem(
+    command: '/scan-pdf',
+    args: '<files...> [--mode] [-o file]',
+    desc: 'Create one image-only PDF',
     requiresArgs: true,
     group: CommandGroup.convert,
   ),
   SlashCommandItem(
     command: '/pdf2img',
     args: '<pdf> [fmt] [dpi]',
-    desc: 'Export every PDF page',
+    desc: 'Render pages or extract embedded images',
     requiresArgs: true,
     group: CommandGroup.convert,
   ),
@@ -79,15 +86,15 @@ const List<SlashCommandItem> convertoCommands = [
   // ORGANIZE
   SlashCommandItem(
     command: '/merge',
-    args: '<files...>',
+    args: '<files...> [-o PDF]',
     desc: 'Combine PDFs or images',
     requiresArgs: true,
     group: CommandGroup.organize,
   ),
   SlashCommandItem(
     command: '/split',
-    args: '<pdf> [--every N]',
-    desc: 'Split by pages, ranges, or size',
+    args: '<pdf> [options]',
+    desc: 'Split by count, ranges, or size. Use --combine for one PDF',
     requiresArgs: true,
     group: CommandGroup.organize,
   ),
@@ -100,8 +107,8 @@ const List<SlashCommandItem> convertoCommands = [
   ),
   SlashCommandItem(
     command: '/organize',
-    args: '<pdf> [--order]',
-    desc: 'Reorder or delete pages',
+    args: '<pdf> [--order | --delete] [--rotate]',
+    desc: 'Reorder, rotate or delete pages',
     requiresArgs: true,
     group: CommandGroup.organize,
   ),
@@ -144,7 +151,7 @@ const List<SlashCommandItem> convertoCommands = [
   ),
   SlashCommandItem(
     command: '/compress',
-    args: '<pdf> [level]',
+    args: '<pdf> [level] [-o file]',
     desc: 'Shrink PDF images and streams',
     requiresArgs: true,
     group: CommandGroup.edit,

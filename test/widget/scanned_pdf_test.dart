@@ -15,6 +15,7 @@ import 'package:converto/ui/widgets/scan_preview.dart';
 void main() {
   for (final (size, platform, scale) in [
     (const Size(1180, 840), TargetPlatform.macOS, 1.0),
+    (const Size(1100, 760), TargetPlatform.windows, 1.25),
     (const Size(390, 844), TargetPlatform.android, 1.3),
   ]) {
     testWidgets('scan controls, live preview and reset work on $platform', (

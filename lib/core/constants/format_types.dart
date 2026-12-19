@@ -213,6 +213,7 @@ class FormatRegistry {
           'webp',
           'bmp',
           'tiff',
+          'tif',
           'gif',
           'ico',
         ];

@@ -7,8 +7,14 @@ import '../../models/edit_options.dart';
 import '../storage_service.dart';
 import '../local_process.dart';
 import 'base_converter.dart';
+import 'raster_encoding.dart';
 
 class ImageConverter extends BaseConverter {
+  static String? get webpEncoder =>
+      Platform.environment['CONVERTO_DISABLE_HELPERS'] == '1'
+      ? null
+      : LocalProcess.find('cwebp');
+
   @override
   String get name => 'Image Processing Engine';
 
@@ -34,6 +40,7 @@ class ImageConverter extends BaseConverter {
     'webp',
     'bmp',
     'tiff',
+    'tif',
     'gif',
     'ico',
   ];
@@ -46,27 +53,63 @@ class ImageConverter extends BaseConverter {
     PdfEditOptions? pdfOptions,
     String? outputPath,
     void Function(double progress)? onProgress,
+    bool editing = false,
+    void Function(String)? onOriginalRetained,
   }) async {
     onProgress?.call(0.1);
     final cleanTarget = targetFormat.replaceAll('.', '').toLowerCase();
     if (!supportedTargetFormats.contains(cleanTarget)) {
       throw ArgumentError('Unsupported image output .$cleanTarget.');
     }
-    final quality = imageOptions?.compressionQuality ?? 85;
-    if (quality < 1 || quality > 100)
-      throw ArgumentError('Quality must be 1-100.');
-    final bytes = await sourceFile.readAsBytes();
-
     final options = imageOptions ?? const ImageEditOptions();
-    if (cleanTarget == 'pdf' &&
-        img.JpegDecoder().isValidFile(bytes) &&
-        options.rotationDegrees == 0 &&
-        !options.flipHorizontal &&
-        !options.flipVertical &&
-        !options.hasCrop &&
-        options.targetWidth == null &&
-        options.targetHeight == null) {
-      // Embed original JPEG bytes: no decode/re-encode cycle or generation loss.
+    final quality = options.compressionQuality;
+    if (quality < 1 || quality > 100) {
+      throw ArgumentError('Quality must be 1-100.');
+    }
+    if (editing &&
+        outputPath != null &&
+        await FileSystemEntity.type(outputPath) == FileSystemEntityType.file &&
+        await FileSystemEntity.identical(sourceFile.path, outputPath)) {
+      throw ArgumentError(
+        'Choose a different output path to protect the source image.',
+      );
+    }
+
+    final bytes = await sourceFile.readAsBytes();
+    final originalName = FileUtils.getBaseNameWithoutExtension(sourceFile.path);
+    final storage = StorageService();
+    final decoder = img.findDecoderForData(bytes);
+    final jpeg = decoder is img.JpegDecoder;
+    final jpegTarget = cleanTarget == 'jpg' || cleanTarget == 'jpeg';
+    final tiffTarget = cleanTarget == 'tiff' || cleanTarget == 'tif';
+    final sameFormat =
+        decoder?.format.name == cleanTarget ||
+        (jpeg && jpegTarget) ||
+        (decoder is img.TiffDecoder && tiffTarget);
+    final retainIfLarger = editing && sameFormat && !options.hasGeometry;
+
+    Future<File> save(List<int> candidate, {String? retainReason}) async {
+      final retain =
+          retainReason != null ||
+          (retainIfLarger && candidate.length >= bytes.length);
+      final result = await storage.saveConvertedFile(
+        originalName: originalName,
+        targetExtension: cleanTarget,
+        bytes: retain ? bytes : candidate,
+        explicitDestinationPath: outputPath,
+      );
+      if (retain) {
+        onOriginalRetained?.call(
+          retainReason ??
+              'Original saved because it was already as small or smaller.',
+        );
+      }
+      onProgress?.call(1);
+      return result;
+    }
+
+    if (cleanTarget == 'pdf' && jpeg && !options.hasGeometry) {
+      // Embed original JPEG bytes to avoid generation loss.
       final pdf = pw.Document();
       final provider = pw.MemoryImage(bytes);
       pdf.addPage(
@@ -77,110 +120,311 @@ class ImageConverter extends BaseConverter {
               pw.Center(child: pw.Image(provider, fit: pw.BoxFit.contain)),
         ),
       );
-      final result = await StorageService().saveConvertedFile(
-        originalName: FileUtils.getBaseNameWithoutExtension(sourceFile.path),
-        targetExtension: 'pdf',
-        bytes: await pdf.save(),
-        explicitDestinationPath: outputPath,
-      );
-      onProgress?.call(1);
-      return result;
+      return save(await pdf.save());
     }
 
     onProgress?.call(0.3);
-    // Decode image
-    final decoder = img.findDecoderForData(bytes);
-    // image 4.3's TIFF decoder requires frame: 0 to collect every page;
-    // its default null frame decodes only the first one.
-    img.Image? decoded = decoder is img.TiffDecoder
-        ? decoder.decode(bytes, frame: 0)
-        : decoder?.decode(bytes);
-    if (decoded == null) {
-      throw Exception('Failed to decode image from ${sourceFile.path}');
+    final jpegMetadata = jpeg ? JpegMetadata.read(bytes) : null;
+    final pngInfo = decoder is img.PngDecoder
+        ? decoder.startDecode(bytes) as img.PngInfo?
+        : null;
+    final webpInfo = decoder is img.WebPDecoder
+        ? decoder.startDecode(bytes)
+        : null;
+    if (editing && webpInfo?.hasAnimation == true) {
+      if (retainIfLarger && decoder!.numFrames() > 0) {
+        return save(
+          bytes,
+          retainReason: 'Original saved to preserve the WebP animation.',
+        );
+      }
+      throw UnsupportedError(
+        'Animated WebP can be saved in its original format. Frame editing and conversion are currently unavailable.',
+      );
     }
+
+    img.Image? decoded;
+    if (decoder is img.TiffDecoder && decoder.startDecode(bytes) != null) {
+      decoded = decoder.decodeFrame(0);
+      if (decoded != null && decoder.numFrames() > 1) {
+        decoded.frameType = img.FrameType.page;
+        for (var index = 1; index < decoder.numFrames(); index++) {
+          final page = decoder.decodeFrame(index);
+          if (page == null)
+            throw FormatException('Could not decode TIFF page ${index + 1}.');
+          decoded.addFrame(page);
+        }
+      }
+    } else if (decoder is img.WebPDecoder &&
+        webpInfo != null &&
+        !webpInfo.hasAnimation) {
+      decoded = await _decodeStillWebp(sourceFile, bytes, decoder);
+    } else {
+      decoded = decoder?.decode(bytes);
+    }
+    if (decoded == null) {
+      throw FormatException('Failed to decode image from ${sourceFile.path}');
+    }
+    if (editing && jpegMetadata?.components == 4) {
+      if (retainIfLarger) {
+        return save(
+          bytes,
+          retainReason: 'Original saved to preserve CMYK color.',
+        );
+      }
+      if (cleanTarget != 'pdf') {
+        throw UnsupportedError(
+          'Save CMYK JPEG in its original format to preserve its color space.',
+        );
+      }
+    }
+
+    // These formats retain pages, icon sizes, timing, and metadata most reliably
+    // by keeping the original container for a compression-only request.
+    if (retainIfLarger &&
+        (decoder is img.TiffDecoder ||
+            decoder is img.IcoDecoder ||
+            decoder is img.GifDecoder ||
+            decoder is img.BmpDecoder)) {
+      return save(
+        bytes,
+        retainReason: 'Original saved to preserve its image data and metadata.',
+      );
+    }
+    if (retainIfLarger && decoder is img.PngDecoder)
+      return save(compressPng(bytes));
+
     if (decoder is img.IcoDecoder && decoded.frames.length > 1) {
-      // ICO entries are resolutions of one icon, rather than document pages.
+      if (editing && cleanTarget == 'ico') {
+        throw UnsupportedError(
+          'Choose another output format to edit the largest size of a multi-size icon.',
+        );
+      }
+      // For format conversion, ICO entries are alternate sizes of one icon.
       final best = decoded.frames.reduce(
         (a, b) => a.width * a.height >= b.width * b.height ? a : b,
       );
       decoded = img.Image.from(best, noAnimation: true);
     }
-    if (decoded.exif.imageIfd.hasOrientation &&
-        decoded.exif.imageIfd.orientation != 1) {
-      decoded = img.bakeOrientation(decoded);
+    if (editing && decoded.frames.length > 1) {
+      final pages = decoder is img.TiffDecoder;
+      final keepsFrames = pages
+          ? tiffTarget
+          : cleanTarget == 'png' || cleanTarget == 'gif';
+      if (!keepsFrames && cleanTarget != 'pdf') {
+        throw UnsupportedError(
+          pages
+              ? 'Choose TIFF or PDF to keep all pages.'
+              : 'Choose PNG or GIF to keep all animation frames.',
+        );
+      }
+    }
+    if (pngInfo != null) decoded.loopCount = pngInfo.repeat;
+    final profile =
+        jpegMetadata?.profile ??
+        webpInfo?.iccp ??
+        (decoder is img.TiffDecoder
+            ? decoded.exif.imageIfd[34675]?.toData()
+            : null);
+    if (profile != null) {
+      decoded.iccProfile = img.IccProfile(
+        'ICC',
+        img.IccProfileCompression.none,
+        profile,
+      );
+    }
+    final targetProfile = editing && jpegTarget
+        ? decoded.iccProfile?.decompressed()
+        : null;
+    if (targetProfile case final profile?) {
+      // This encoder always emits three components and needs an RGB profile.
+      if (profile.length >= 20 &&
+          String.fromCharCodes(profile, 16, 20) != 'RGB ') {
+        if (retainIfLarger) {
+          return save(
+            bytes,
+            retainReason: 'Original saved to preserve its color profile.',
+          );
+        }
+        throw UnsupportedError(
+          'Choose PNG or TIFF to keep this color profile.',
+        );
+      }
+    }
+    if (editing &&
+        decoded.iccProfile != null &&
+        (cleanTarget == 'bmp' || cleanTarget == 'gif')) {
+      throw UnsupportedError(
+        'Choose PNG or TIFF to keep the embedded color profile.',
+      );
+    }
+    if (editing &&
+        decoded.bitsPerChannel > 8 &&
+        !tiffTarget &&
+        cleanTarget != 'png' &&
+        cleanTarget != 'pdf') {
+      throw UnsupportedError(
+        'Choose PNG or TIFF to keep the original bit depth.',
+      );
     }
 
+    final orientation = decoded.exif.imageIfd.orientation ?? 1;
+    if (orientation != 1) decoded = img.bakeOrientation(decoded);
+    final loop = decoded.loopCount;
     onProgress?.call(0.5);
-    // Apply transformations if options provided
-    if (imageOptions != null) {
-      decoded = _applyTransformations(decoded, imageOptions);
+    if (options.hasGeometry) {
+      decoded = _applyTransformations(decoded, options)..loopCount = loop;
+    }
+    if (cleanTarget == 'ico') {
+      decoded = fitIconCanvas(decoded);
     }
 
     onProgress?.call(0.7);
-
-    // If target is PDF, generate vector PDF with embedded image
     if (cleanTarget == 'pdf') {
       final pdfFile = await convertImagesToPdf(
         images: decoded.frames,
-        originalName: FileUtils.getBaseNameWithoutExtension(sourceFile.path),
+        originalName: originalName,
         outputPath: outputPath,
       );
-      onProgress?.call(1.0);
+      onProgress?.call(1);
       return pdfFile;
     }
-
     if (cleanTarget == 'webp') {
-      final codec = Platform.environment['CONVERTO_DISABLE_HELPERS'] == '1'
-          ? null
-          : LocalProcess.find('cwebp');
+      final codec = webpEncoder;
       if (codec == null) {
+        if (retainIfLarger) {
+          return save(
+            bytes,
+            retainReason:
+                'Original saved. WebP compression needs a local cwebp encoder.',
+          );
+        }
         throw UnsupportedError(
           'WebP encoding requires local cwebp. WebP input decoding is built in. No encoder is downloaded.',
         );
       }
       final temp = await Directory.systemTemp.createTemp('converto-webp-');
       try {
-        final input = File('${temp.path}/input.png');
-        await input.writeAsBytes(img.encodePng(decoded));
+        final input = File(
+          '${temp.path}/input.${retainIfLarger ? 'webp' : 'png'}',
+        );
+        await input.writeAsBytes(
+          retainIfLarger ? bytes : img.encodePng(decoded),
+        );
         final generated = File('${temp.path}/result.webp');
         await LocalProcess.run(codec, [
           '-quiet',
-          '-q',
-          '$quality',
+          '-metadata',
+          'all',
+          '-exact',
+          if (editing && webpInfo?.format == img.WebPFormat.lossless) ...[
+            '-z',
+            '9',
+          ] else ...[
+            '-q',
+            '$quality',
+          ],
           input.path,
           '-o',
           generated.path,
         ]);
-        final result = await StorageService().saveFromFile(
-          source: generated,
-          originalName: FileUtils.getBaseNameWithoutExtension(sourceFile.path),
-          targetExtension: 'webp',
-          explicitDestinationPath: outputPath,
-        );
-        onProgress?.call(1);
-        return result;
+        return await save(await generated.readAsBytes());
       } finally {
         await temp.delete(recursive: true);
       }
     }
 
-    // Otherwise encode to target image format
-    final encodedBytes = _encodeImage(
-      image: decoded,
-      targetFormat: cleanTarget,
-      quality: imageOptions?.compressionQuality ?? 85,
-    );
+    final resolution = decoded.exif.imageIfd;
+    final unit = resolution.resolutionUnit;
+    var density = jpegMetadata?.density;
+    if (density == null &&
+        (unit == 2 || unit == 3) &&
+        resolution.xResolution != null &&
+        resolution.yResolution != null) {
+      density = (
+        unit: unit! - 1,
+        x: resolution.xResolution!.toDouble().round().clamp(1, 65535),
+        y: resolution.yResolution!.toDouble().round().clamp(1, 65535),
+      );
+    }
+    if (pngInfo?.pixelDimensions case final pixels?) {
+      if (pixels.unitSpecifier == 1) {
+        density = (
+          unit: 1,
+          x: (pixels.xPxPerUnit * .0254).round().clamp(1, 65535),
+          y: (pixels.yPxPerUnit * .0254).round().clamp(1, 65535),
+        );
+      }
+    }
+    if (density != null &&
+        ((orientation >= 5) != (options.rotationDegrees % 180 != 0))) {
+      density = (unit: density.unit, x: density.y, y: density.x);
+    }
+    if (density != null && density.unit != 0) {
+      decoded.exif.imageIfd
+        ..resolutionUnit = density.unit + 1
+        ..xResolution = [density.x, 1]
+        ..yResolution = [density.y, 1];
+    }
 
+    final encoded = switch (cleanTarget) {
+      'png' =>
+        img.PngEncoder(
+          level: 6,
+          pixelDimensions:
+              pngInfo?.pixelDimensions ??
+              (density?.unit == 1
+                  ? img.PngPhysicalPixelDimensions.dpi(density!.x, density.y)
+                  : null),
+        ).encode(
+          decoded.hasAnimation && decoded.hasPalette
+              ? decoded.convert(format: img.Format.uint8, numChannels: 4)
+              : decoded,
+        ),
+      'jpg' ||
+      'jpeg' => encodeJpeg(decoded, quality: quality, density: density),
+      'gif' => img.encodeGif(decoded),
+      'ico' => img.encodeIco(decoded),
+      'bmp' => encodeCompatibleBmp(decoded),
+      'tif' || 'tiff' => encodeLosslessTiff(decoded),
+      _ => throw ArgumentError('Unsupported image output .$cleanTarget.'),
+    };
     onProgress?.call(0.9);
-    final savedFile = await StorageService().saveConvertedFile(
-      originalName: FileUtils.getBaseNameWithoutExtension(sourceFile.path),
-      targetExtension: cleanTarget,
-      bytes: encodedBytes,
-      explicitDestinationPath: outputPath,
-    );
+    return save(encoded);
+  }
 
-    onProgress?.call(1.0);
-    return savedFile;
+  Future<img.Image?> _decodeStillWebp(
+    File source,
+    List<int> bytes,
+    img.WebPDecoder decoder,
+  ) async {
+    try {
+      final decoded = decoder.decode(bytes);
+      if (decoded != null) return decoded;
+    } on RangeError {
+      // image 4.3 can overflow its row buffer for valid indexed lossless WebP.
+    } on img.ImageException {
+      // Let the reference decoder distinguish unsupported and invalid inputs.
+    }
+    final codec = Platform.environment['CONVERTO_DISABLE_HELPERS'] == '1'
+        ? null
+        : LocalProcess.find('dwebp');
+    if (codec == null) {
+      throw UnsupportedError('This WebP needs the local dwebp decoder.');
+    }
+    final temp = await Directory.systemTemp.createTemp('converto-webp-decode-');
+    try {
+      final output = File('${temp.path}/decoded.png');
+      await LocalProcess.run(codec, [
+        '-quiet',
+        '-o',
+        output.path,
+        source.absolute.path,
+      ]);
+      return img.decodePng(await output.readAsBytes());
+    } finally {
+      await temp.delete(recursive: true);
+    }
   }
 
   img.Image _applyTransformations(img.Image src, ImageEditOptions options) {
@@ -233,30 +477,6 @@ class ImageConverter extends BaseConverter {
     }
 
     return result;
-  }
-
-  List<int> _encodeImage({
-    required img.Image image,
-    required String targetFormat,
-    required int quality,
-  }) {
-    switch (targetFormat) {
-      case 'png':
-        return img.encodePng(image, level: 6);
-      case 'jpg':
-      case 'jpeg':
-        return img.encodeJpg(image, quality: quality);
-      case 'gif':
-        return img.encodeGif(image);
-      case 'ico':
-        return img.encodeIco(image);
-      case 'bmp':
-        return img.encodeBmp(image);
-      case 'tiff':
-        return img.encodeTiff(image);
-      default:
-        throw ArgumentError('Unsupported image output .$targetFormat.');
-    }
   }
 
   /// Converts single or multiple images into a merged PDF document

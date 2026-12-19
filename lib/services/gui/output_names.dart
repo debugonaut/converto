@@ -40,7 +40,9 @@ class OutputNames {
           .toLowerCase();
       if (supplied == extension ||
           ({'jpg', 'jpeg'}.contains(supplied) &&
-              {'jpg', 'jpeg'}.contains(extension))) {
+              {'jpg', 'jpeg'}.contains(extension)) ||
+          ({'tif', 'tiff'}.contains(supplied) &&
+              {'tif', 'tiff'}.contains(extension))) {
         name = p.basenameWithoutExtension(name);
       }
     }

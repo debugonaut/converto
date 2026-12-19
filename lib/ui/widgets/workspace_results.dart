@@ -5,7 +5,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/file_utils.dart';
 import '../../models/gui/tool_definition.dart';
 import '../../services/gui/gui_executor.dart';
-import '../../services/gui/android_documents.dart';
+import '../../services/gui/mobile_documents.dart';
 import '../../services/gui/local_preview_service.dart';
 import '../tool_icons.dart';
 import 'file_preview_view.dart';
@@ -37,6 +37,11 @@ class WorkspaceResults extends StatelessWidget {
         )
         .toList();
     final metrics = result.metrics;
+    final sizeSummary = metrics.outputBytes < metrics.inputBytes
+        ? '${((1 - metrics.outputBytes / metrics.inputBytes) * 100).toStringAsFixed(1)}% smaller'
+        : metrics.outputBytes == metrics.inputBytes
+        ? 'Same size'
+        : '${((metrics.outputBytes / metrics.inputBytes - 1) * 100).toStringAsFixed(1)}% larger';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -93,12 +98,12 @@ class WorkspaceResults extends StatelessWidget {
               ),
           ],
         ),
-        if (tool == ToolId.compress && metrics.inputBytes > 0)
+        if ((tool == ToolId.compress || tool == ToolId.editImage) &&
+            metrics.inputBytes > 0)
           Padding(
             padding: const EdgeInsets.only(top: 10),
             child: Text(
-              '${FileUtils.formatBytes(metrics.inputBytes)} → ${FileUtils.formatBytes(metrics.outputBytes)} · '
-              '${metrics.outputBytes < metrics.inputBytes ? '${((1 - metrics.outputBytes / metrics.inputBytes) * 100).toStringAsFixed(1)}% smaller' : 'Already optimized; original size retained'}',
+              '${FileUtils.formatBytes(metrics.inputBytes)} → ${FileUtils.formatBytes(metrics.outputBytes)} · $sizeSummary',
               style: const TextStyle(color: AppTheme.muted, fontSize: 12),
             ),
           ),
@@ -169,7 +174,7 @@ class WorkspaceResults extends StatelessWidget {
                     openOriginal: (path) => onOpen(path),
                   ),
                   trailing:
-                      AndroidDocuments.enabled &&
+                      MobileDocuments.enabled &&
                           MediaQuery.sizeOf(context).width < 600
                       ? TextButton.icon(
                           onPressed: () => onOpen(output, reveal: true),
@@ -198,7 +203,7 @@ class WorkspaceResults extends StatelessWidget {
                               icon: const Icon(Icons.open_in_new, size: 18),
                             ),
                             IconButton(
-                              tooltip: AndroidDocuments.enabled
+                              tooltip: MobileDocuments.enabled
                                   ? 'Export result'
                                   : Platform.isWindows
                                   ? 'Show in Explorer'
@@ -207,7 +212,7 @@ class WorkspaceResults extends StatelessWidget {
                                   : 'Show in file manager',
                               onPressed: () => onOpen(output, reveal: true),
                               icon: Icon(
-                                AndroidDocuments.enabled
+                                MobileDocuments.enabled
                                     ? Icons.save_alt
                                     : Icons.folder_open_outlined,
                                 size: 19,

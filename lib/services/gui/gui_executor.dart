@@ -4,12 +4,16 @@ import 'package:path/path.dart' as p;
 import '../../core/utils/file_utils.dart';
 import '../../models/edit_options.dart';
 import '../../models/scan_options.dart';
+import '../../models/pdf_layout_options.dart';
 import '../../models/gui/tool_definition.dart';
 import '../file_operations.dart';
 import '../pdf/pdf_engine.dart';
+import '../pdf/pdf_extended_tools.dart';
+import '../converters/image_converter.dart';
+import '../converters/pdf_converter.dart';
 import '../scanned_pdf_service.dart';
 import 'output_names.dart';
-import 'pdf_page_actions.dart';
+import 'tool_capabilities.dart';
 
 class GuiRequest {
   final ToolId tool;
@@ -40,6 +44,7 @@ class GuiRequest {
 
   bool get hasCombinedOutput =>
       tool == ToolId.merge ||
+      tool == ToolId.compare ||
       (tool == ToolId.scanPdf && paths.length > 1) ||
       combinesImagesToPdf;
 }
@@ -107,6 +112,8 @@ class GuiExecutor {
         (request.tool == ToolId.scanPdf && request.paths.length > 1);
     final extension = switch (request.tool) {
       ToolId.pdfText => 'txt',
+      ToolId.compare => 'html',
+      ToolId.ocr => request.options['format'] as String? ?? 'txt',
       ToolId.convert ||
       ToolId.editImage ||
       ToolId.pdfImages ||
@@ -125,6 +132,8 @@ class GuiExecutor {
     if (request.tool == ToolId.merge && request.paths.length < 2) {
       throw ArgumentError('Choose at least two PDFs or images to merge.');
     }
+    if (request.tool == ToolId.compare && request.paths.length != 2)
+      throw ArgumentError('Choose exactly two PDFs: left first, right second.');
     for (final path in request.paths) {
       if (await FileSystemEntity.type(path, followLinks: false) !=
               FileSystemEntityType.file ||
@@ -133,6 +142,13 @@ class GuiExecutor {
       }
       inputBytes += await File(path).length();
     }
+    final capabilities = await ToolCapabilities.detect();
+    final unavailable = capabilities.check(
+      request.tool,
+      request.paths.map(FileUtils.getExtension),
+      request.options,
+    );
+    if (unavailable != null) throw ArgumentError(unavailable);
     Future<void> checkpoint() async {
       // Let queued cancellation messages run even after synchronous codecs.
       await Future<void>.delayed(Duration.zero);
@@ -147,6 +163,14 @@ class GuiExecutor {
     final published = <File>[];
     final publishedSources = <String, String>{};
     final details = <String>[];
+    if (capabilities.convertNotice(
+          request.tool,
+          request.paths.map(FileUtils.getExtension),
+          extension,
+        )
+        case final String notice) {
+      details.add(notice);
+    }
     final o = request.options;
     String text(String name, [String fallback = '']) =>
         (o[name] as String?) ?? fallback;
@@ -176,12 +200,38 @@ class GuiExecutor {
     try {
       await checkpoint();
       if (request.tool == ToolId.merge) {
-        generated.add(
-          await FileOperations.merge(
-            files: request.paths.map(File.new).toList(),
-            outputPath: p.join(staging.path, 'merged.pdf'),
-            onProgress: (v) => onProgress?.call(v * .95, 'Merging files'),
-          ),
+        try {
+          generated.add(
+            await FileOperations.merge(
+              files: request.paths.map(File.new).toList(),
+              outputPath: p.join(staging.path, 'merged.pdf'),
+              checkpoint: checkpoint,
+              onProgress: (v) => onProgress?.call(v * .95, 'Merging files'),
+            ),
+          );
+        } on MergeInputFailure catch (error) {
+          throw GuiInputFailure(error.path, error.message);
+        }
+      } else if (request.tool == ToolId.compare) {
+        final comparison = await PdfEngine.compare(
+          leftFile: File(request.paths[0]),
+          rightFile: File(request.paths[1]),
+          leftPassword: text('leftPassword').isEmpty
+              ? null
+              : text('leftPassword'),
+          rightPassword: text('rightPassword').isEmpty
+              ? null
+              : text('rightPassword'),
+          reportPath: p.join(staging.path, 'comparison.html'),
+        );
+        generated.add(comparison.report!);
+        details.add(
+          comparison.identical
+              ? 'No changes detected by the text/pixel comparison.'
+              : '${comparison.changedPages.length} changed pages. ${comparison.leftPages} left / ${comparison.rightPages} right pages.',
+        );
+        details.add(
+          'Sampled visual and text comparison; inspect the exported report for details.',
         );
       } else {
         for (var index = 0; index < request.paths.length; index++) {
@@ -197,7 +247,7 @@ class GuiExecutor {
           );
           String destination([String? ext]) => p.join(
             folder.path,
-            '${base}_${request.tool.name}.${ext ?? 'pdf'}',
+            '${base}_${request.tool == ToolId.scanPdf ? 'scanned' : request.tool.name}.${ext ?? 'pdf'}',
           );
           void progress(double v) => onProgress?.call(
             combinePages
@@ -209,6 +259,83 @@ class GuiExecutor {
           final firstNewOutput = generated.length;
           try {
             switch (request.tool) {
+              case ToolId.repair:
+                generated.add(
+                  await PdfEngine.repair(
+                    sourceFile: source,
+                    outputPath: destination(),
+                    password: text('password').isEmpty
+                        ? null
+                        : text('password'),
+                    onProgress: progress,
+                  ),
+                );
+                details.add(
+                  'Rebuilt recoverable structure. Rewriting can invalidate existing digital signatures.',
+                );
+              case ToolId.clean:
+                generated.add(
+                  await PdfExtendedTools.clean(
+                    sourceFile: source,
+                    outputPath: destination(),
+                    metadata: o['cleanMetadata'] != false,
+                    javascript: o['cleanJavascript'] != false,
+                    attachments: o['cleanAttachments'] != false,
+                    password: text('password').isEmpty
+                        ? null
+                        : text('password'),
+                  ),
+                );
+              case ToolId.flatten:
+                generated.add(
+                  await PdfExtendedTools.flatten(
+                    sourceFile: source,
+                    outputPath: destination(),
+                    forms: o['flattenForms'] != false,
+                    annotations: o['flattenAnnotations'] != false,
+                    password: text('password').isEmpty
+                        ? null
+                        : text('password'),
+                  ),
+                );
+                details.add(
+                  'Selected interactive content was flattened; this does not encrypt or lock the document.',
+                );
+              case ToolId.sign:
+                if (text('certificatePath').isEmpty)
+                  throw ArgumentError('Choose a local P12 or PFX certificate.');
+                generated.add(
+                  await PdfEngine.sign(
+                    sourceFile: source,
+                    outputPath: destination(),
+                    p12Path: text('certificatePath'),
+                    p12Password: text('certificatePassword'),
+                    reason: text('reason').isEmpty ? null : text('reason'),
+                    location: text('location').isEmpty
+                        ? null
+                        : text('location'),
+                    onProgress: progress,
+                  ),
+                );
+                details.add(
+                  'Certificate signature added. Trust depends on the certificate chain; a local or self-signed certificate does not establish a verified identity.',
+                );
+              case ToolId.ocr:
+                final searchable = text('format', 'txt') == 'pdf';
+                final result = await PdfEngine.ocr(
+                  sourceFile: source,
+                  language: text('language', 'eng'),
+                  dpi: integer('dpi', 300, min: 72, max: 600),
+                  searchablePdf: searchable,
+                  password: text('password').isEmpty ? null : text('password'),
+                  outputPath: destination('txt'),
+                  pdfOutputPath: searchable ? destination() : null,
+                  onProgress: progress,
+                );
+                generated.add(searchable ? result.pdfFile! : result.textFile);
+                details.add(
+                  '${result.pageCount} pages recognized locally; ${result.characters} characters.',
+                );
               case ToolId.scanPdf:
                 generated.add(
                   await ScannedPdfService.create(
@@ -267,12 +394,37 @@ class GuiExecutor {
                 }
                 // In the GUI, PDF image conversion always exports every page.
                 if (FileUtils.getExtension(source.path) == 'pdf' &&
-                    ['png', 'jpg', 'jpeg'].contains(target)) {
+                    ['png', 'jpg', 'jpeg', 'webp'].contains(target)) {
                   generated.addAll(
                     await PdfEngine.renderPages(
                       sourceFile: source,
                       targetFormat: target,
                       outputDirectory: folder.path,
+                      onProgress: progress,
+                      checkpoint: checkpoint,
+                    ),
+                  );
+                } else if (request.tool == ToolId.convert &&
+                    FileUtils.getExtension(source.path) == 'pdf' &&
+                    target == 'html' &&
+                    o['htmlLayout'] == true) {
+                  generated.add(
+                    await PdfConverter().pdfToHtmlVisual(
+                      pdfFile: source,
+                      outputPath: destination('html'),
+                      onProgress: progress,
+                    ),
+                  );
+                } else if (edit != null) {
+                  generated.add(
+                    await ImageConverter().convert(
+                      sourceFile: source,
+                      targetFormat: target,
+                      outputPath: destination(target),
+                      imageOptions: edit,
+                      editing: true,
+                      onOriginalRetained: (message) =>
+                          details.add('${p.basename(source.path)} · $message'),
                       onProgress: progress,
                     ),
                   );
@@ -282,7 +434,6 @@ class GuiExecutor {
                       sourceFile: source,
                       targetFormat: target,
                       outputPath: destination(target),
-                      imageOptions: edit,
                       quality: integer('quality', 85, min: 1, max: 100),
                       recordHistory: false,
                       onProgress: progress,
@@ -290,34 +441,73 @@ class GuiExecutor {
                   );
                 }
               case ToolId.pdfImages:
-                generated.addAll(
-                  await PdfEngine.renderPages(
-                    sourceFile: source,
-                    targetFormat: target,
-                    dpi: integer('dpi', 150, min: 1),
-                    outputDirectory: folder.path,
-                    onProgress: progress,
-                  ),
-                );
-              case ToolId.split:
-                if (text('pages').trim().isNotEmpty) {
+                if (text('imageMode') == 'extract') {
                   generated.addAll(
-                    await PdfEngine.splitExpression(
+                    await PdfExtendedTools.extractImages(
                       sourceFile: source,
-                      expression: text('pages'),
                       outputDirectory: folder.path,
+                      password: text('password').isEmpty
+                          ? null
+                          : text('password'),
                       onProgress: progress,
+                      checkpoint: checkpoint,
                     ),
                   );
                 } else {
                   generated.addAll(
-                    await PdfEngine.splitEvery(
+                    await PdfEngine.renderPages(
                       sourceFile: source,
-                      every: integer('every', 1, min: 1),
+                      targetFormat: target,
+                      dpi: integer('dpi', 150, min: 1),
+                      password: text('password').isEmpty
+                          ? null
+                          : text('password'),
                       outputDirectory: folder.path,
                       onProgress: progress,
+                      checkpoint: checkpoint,
                     ),
                   );
+                }
+              case ToolId.split:
+                final mode = text(
+                  'splitMode',
+                  text('pages').isEmpty ? 'count' : 'ranges',
+                );
+                int? limit;
+                if (mode == 'size') {
+                  final size = decimal('maxSizeMb', 10);
+                  if (size <= 0 || size > 1024 * 1024)
+                    throw ArgumentError(
+                      'Enter a positive target size up to 1048576 MB.',
+                    );
+                  limit = (size * 1024 * 1024).floor();
+                  if (limit < 1)
+                    throw ArgumentError(
+                      'Target size must be at least one byte.',
+                    );
+                }
+                final parts = await PdfEngine.split(
+                  sourceFile: source,
+                  every: mode == 'count' ? integer('every', 1, min: 1) : null,
+                  expression: mode == 'ranges' || mode == 'selection'
+                      ? text('pages')
+                      : null,
+                  maxBytes: limit,
+                  combineRanges: mode == 'selection',
+                  allowOversizedPages: limit != null,
+                  outputDirectory: folder.path,
+                  onProgress: progress,
+                  checkpoint: checkpoint,
+                );
+                generated.addAll(parts);
+                if (limit != null) {
+                  final oversized = parts
+                      .where((file) => file.lengthSync() > limit!)
+                      .length;
+                  if (oversized > 0)
+                    details.add(
+                      '$oversized single-page parts exceed the target size and were retained.',
+                    );
                 }
               case ToolId.extract:
                 generated.add(
@@ -329,14 +519,15 @@ class GuiExecutor {
                 );
               case ToolId.organize:
                 generated.add(
-                  await PdfPageActions.organize(
-                    source: source,
+                  await PdfEngine.organize(
+                    sourceFile: source,
                     order: text('pages'),
                     outputPath: destination(),
                     rotations: List<int>.from(
                       o['pageRotations'] as List? ?? const [],
                     ),
                     onProgress: progress,
+                    checkpoint: checkpoint,
                   ),
                 );
               case ToolId.rotate:
@@ -349,23 +540,45 @@ class GuiExecutor {
                   ),
                 );
               case ToolId.watermark:
-                if (text('text').trim().isEmpty)
-                  throw ArgumentError('Enter watermark text.');
-                generated.add(
-                  await PdfEngine.watermark(
-                    sourceFile: source,
-                    text: text('text'),
-                    opacity: decimal('opacity', .25),
-                    angle: decimal('angle', 45),
-                    fontSize: decimal('fontSize', 54),
-                    outputPath: destination(),
-                    onProgress: progress,
-                  ),
-                );
+                if (text('watermarkKind') == 'image') {
+                  if (text('watermarkImage').isEmpty)
+                    throw ArgumentError(
+                      'Choose a local JPG or PNG watermark image.',
+                    );
+                  generated.add(
+                    await PdfExtendedTools.imageWatermark(
+                      sourceFile: source,
+                      imageFile: File(text('watermarkImage')),
+                      outputPath: destination(),
+                      opacity: decimal('opacity', .25),
+                      layout: PdfLayoutOptions.fromMap(o),
+                      onProgress: progress,
+                    ),
+                  );
+                } else {
+                  if (text('text').trim().isEmpty)
+                    throw ArgumentError('Enter watermark text.');
+                  generated.add(
+                    await PdfEngine.watermark(
+                      sourceFile: source,
+                      text: text('text'),
+                      opacity: decimal('opacity', .25),
+                      angle: decimal('angle', 45),
+                      fontSize: decimal('fontSize', 54),
+                      layout: PdfLayoutOptions.fromMap(o),
+                      outputPath: destination(),
+                      onProgress: progress,
+                    ),
+                  );
+                }
               case ToolId.pageNumbers:
                 generated.add(
                   await PdfEngine.pageNumbers(
                     sourceFile: source,
+                    layout: PdfLayoutOptions.fromMap({
+                      'position': 'bottomRight',
+                      ...o,
+                    }),
                     outputPath: destination(),
                     onProgress: progress,
                   ),
@@ -383,14 +596,17 @@ class GuiExecutor {
                   ),
                 );
               case ToolId.compress:
-                generated.add(
-                  await PdfEngine.compress(
-                    sourceFile: source,
-                    level: text('level', 'ebook'),
-                    outputPath: destination(),
-                    onProgress: progress,
-                  ),
+                final compression = await PdfEngine.compressWithReport(
+                  sourceFile: source,
+                  level: text('level', 'ebook'),
+                  outputPath: destination(),
+                  onProgress: progress,
+                  checkpoint: checkpoint,
                 );
+                generated.add(compression.file);
+                if (compression.originalReason case final reason?) {
+                  details.add('${p.basename(source.path)} · $reason');
+                }
               case ToolId.protect:
                 if (text('password').isEmpty)
                   throw ArgumentError('Enter a password.');
@@ -446,6 +662,7 @@ class GuiExecutor {
                   'First page: ${info.firstPageWidth.toStringAsFixed(1)} × ${info.firstPageHeight.toStringAsFixed(1)} pt',
                 );
               case ToolId.merge:
+              case ToolId.compare:
                 throw StateError('Merge is executed as one ordered batch.');
             }
           } on GuiCancelled {
