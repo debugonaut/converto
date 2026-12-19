@@ -40,8 +40,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release view v1.2.0 --json isDraft,targetCommitish \
-            --jq '.isDraft and .targetCommitish == env.CONVERTO_COMMIT' | grep -qx true
+          release=$(gh release view v1.2.0 --json isDraft,targetCommitish --jq '.targetCommitish + " " + (.isDraft | tostring)')
+          test "$release" = "$CONVERTO_COMMIT true"
           gh release upload v1.2.0 "$RUNNER_TEMP/converto-version/release/"*
           gh release view v1.2.0 --json assets > "$RUNNER_TEMP/converto-release-assets.json"
           python3 - <<'PY'
