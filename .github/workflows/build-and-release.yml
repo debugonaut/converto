@@ -114,13 +114,17 @@ jobs:
         with:
           name: macos-app-AppleSilicon
           compression-level: 0
-          path: Converto-macOS-arm64.zip
+          path: |
+            Converto-macOS-arm64.zip
+            Converto-macOS-arm64.dmg
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
           name: macos-app-Intel
           compression-level: 0
-          path: Converto-macOS-x86_64.zip
+          path: |
+            Converto-macOS-x86_64.zip
+            Converto-macOS-x86_64.dmg
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:

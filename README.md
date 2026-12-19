@@ -48,9 +48,9 @@ Cancellation waits for the current local engine call to finish. Optional local
 history can be disabled or cleared in Settings. The app performs no runtime
 network requests, signup, uploads, telemetry or codec downloads.
 
-Download `macos-app-AppleSilicon` (M-series Macs) or `macos-app-Intel` from a successful [native workflow run](https://github.com/debugonaut/converto/actions/workflows/build-and-release.yml).
-Extract the matching `Converto-macOS-arm64.zip` or `Converto-macOS-x86_64.zip`,
-then open `Converto.app`. Separate CPU downloads preserve every offline engine
+Get the matching Mac package from [GitHub Releases](https://github.com/debugonaut/converto/releases) or a successful [native workflow run](https://github.com/debugonaut/converto/actions/workflows/build-and-release.yml).
+Choose `Converto-macOS-arm64` for Apple Silicon or `Converto-macOS-x86_64` for Intel.
+Open the DMG and drag Converto into Applications, or extract the ZIP and open `Converto.app`. Separate CPU downloads preserve every offline engine
 while avoiding the unused architecture. The measured Apple Silicon ZIP is
 **19.6 MiB**, down from **39.9 MiB**; see the [size audit](docs/audit/2026-11-01-macos-size.md).
 This is an **ad-hoc signed, not notarized developer preview**, targeting macOS 13+; validate the artifact on
@@ -168,12 +168,12 @@ See the [iOS preview scope](docs/superpowers/specs/2026-11-02-ios-preview.md).
 
 ## Installation
 
-### Use a native CI bundle
+### Use a native bundle
 
-There is **no published GitHub Release yet**. Linux desktop previews include a .deb; the CLI ships as a portable bundle. Verified CLI ZIPs are available from the [successful native CI run](https://github.com/debugonaut/converto/actions/runs/41276090021), or a newer successful run of [Verify and Package CLI](https://github.com/debugonaut/converto/actions/workflows/build-and-release.yml). CI artifacts have finite retention; build from source if an older artifact has expired.
+Versioned downloads are attached to [GitHub Releases](https://github.com/debugonaut/converto/releases) when published. For newer test builds, use a successful run of [Verify and Package Converto](https://github.com/debugonaut/converto/actions/workflows/build-and-release.yml). Linux desktop previews include a .deb and the CLI ships as a portable ZIP.
 
-1. Open the run and download the artifact for your OS. Sign in to GitHub with repository access while the repository is private.
-2. Extract the downloaded artifact, then extract the `Converto-*-CLI.zip` inside it into a permanent folder.
+1. Download the CLI bundle for your OS. GitHub Actions gives you an outer artifact ZIP that contains the CLI bundle.
+2. Extract the `Converto-*-CLI.zip` into a permanent folder.
 3. Keep **`bin/` and `lib/` together**. Launch the executable below, or add its `bin/` directory to your `PATH`.
 
 | Verified platform | Artifact | Inner CLI archive | Executable inside the archive |
@@ -553,7 +553,7 @@ See each tool's `--help` for arguments. [`build-and-release.yml`](.github/workfl
 - **Redaction and scans:** native text redaction works on whole matching spans and can remove adjacent words. Scanned pages need OCR first; run `ocr --searchable` and then redact the resulting PDF.
 - **Resource and interruption bounds:** no multi-gigabyte, disk-full, power-loss, or long-running CPU interruption certification. Local RAM/disk and codec limits apply; helper timeouts are configurable.
 - **Concurrency:** batches are sequential; simultaneous processes should use separate output destinations. Some image-service options are not exposed through CLI flags.
-- **Distribution:** public release assets, signing/notarization, GUI installers, and the landing page's legacy download targets are not complete. Use the verified CLI bundles or source instructions above.
+- **Distribution:** macOS packages are ad-hoc signed and await notarization. The iOS device archive requires developer signing. The verified bundles are available through GitHub.
 
 ## Contributing and license
 
